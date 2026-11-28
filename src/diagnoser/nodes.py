@@ -127,8 +127,26 @@ def last_remediation(state: IncidentState) -> Observation | None:
     return None
 
 
+def has_cause_evidence(observations: list[Observation]) -> bool:
+    """Is there at least one completed diagnostic that can show a CAUSE, not just the symptom?
+
+    The alert already says the health check fails, and the allowlist only lets curl hit the
+    health URL, so a curl result repeats the symptom. In the first live LLM runs (2026-11-27,
+    gemma4 via Ollama) the model confirmed "the proxy is unhealthy" from one curl and proposed
+    restarting the wrong service. Anything else that ran (docker ps/logs/inspect, cat of a
+    config, redis-cli, pg_isready, ...) can show the cause.
+    """
+    return any(
+        o.skill == "diagnose"
+        and o.state == "completed"
+        and isinstance(o.request, DiagnoseRequest)
+        and o.request.command[:1] != ["curl"]
+        for o in observations
+    )
+
+
 def apply_assessment(
-    current: list[Hypothesis], assessed: list[Hypothesis]
+    current: list[Hypothesis], assessed: list[Hypothesis], *, allow_confirm: bool = True
 ) -> tuple[list[Hypothesis], list[str]]:
     """Merge the reasoner's re-scoring into the current hypotheses, under rules code enforces.
 
@@ -142,6 +160,8 @@ def apply_assessment(
       * only `status` and `confidence` change; `statement` / `evidence_needed` are kept
       * a refuted hypothesis stays refuted, whatever the reasoner says
       * a hypothesis the reasoner left out is kept unchanged (dropping is not a way to forget)
+      * with `allow_confirm=False` (no cause evidence yet, see has_cause_evidence) a "confirmed"
+        is ignored: the hypothesis keeps its status, so the graph diagnoses again
 
     Returns (merged list in the original order, human-readable list of ignored changes).
     """
@@ -161,8 +181,12 @@ def apply_assessment(
             continue
         if update.statement != hypothesis.statement:
             ignored.append(f"reworded {hypothesis.id}")
+        status = update.status
+        if status == "confirmed" and not allow_confirm and hypothesis.status != "confirmed":
+            ignored.append(f"confirm {hypothesis.id} without cause evidence")
+            status = hypothesis.status
         merged.append(
-            hypothesis.model_copy(update={"status": update.status, "confidence": update.confidence})
+            hypothesis.model_copy(update={"status": status, "confidence": update.confidence})
         )
     return merged, ignored
 
@@ -313,7 +337,11 @@ class DiagnoserNodes:
         The reasoner only *suggests* new statuses; apply_assessment decides what is accepted.
         """
         answer = await self.deps.reasoner.assess(state)
-        merged, ignored = apply_assessment(state["hypotheses"], answer.value)
+        merged, ignored = apply_assessment(
+            state["hypotheses"],
+            answer.value,
+            allow_confirm=has_cause_evidence(state["observations"]),
+        )
         if ignored:
             # Worth a log line: repeated attempts to un-refute may be a sign of prompt injection.
             self._log(state, "assessment changes ignored", ignored=ignored)

@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     # The reasoner itself never retries a provider error (it applies its safe default instead).
     llm_timeout_s: float = Field(default=60.0, ge=5.0, le=600.0)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
+    # Output-token limit per call (`max_completion_tokens`). For "thinking" models it includes
+    # the hidden reasoning, so leave room (gemma4 used ~650-900 output tokens per answer in the
+    # first live runs, 2026-11-27). The per-incident cap still bounds the total
+    # (MAX_TOKENS_PER_INCIDENT). Not the same as the SERVER's context window (prompt + output):
+    # a local Ollama defaults to 4K, which is what cut those runs off; see INTERFACES §1.1.
+    llm_max_output_tokens: int = Field(default=4096, ge=256, le=32768)
     embedding_model: str = ""
 
     # --- GCP ---

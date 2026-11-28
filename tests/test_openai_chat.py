@@ -293,3 +293,48 @@ def test_llm_reasoner_over_the_adapter_drives_an_incident_to_approval():
     ]
     b = paused["budget"]
     assert (b.tokens_in, b.tokens_out, b.tokens) == (4 * 321, 4 * 45, 4 * 366)
+
+
+@pytest.mark.parametrize(
+    ("prompt_tokens", "completion_tokens", "expected"),
+    [
+        # Our own limit (777 here) was used up.
+        (900, 777, "output_limit: reply cut off at LLM_MAX_OUTPUT_TOKENS=777"),
+        # The live-run case (2026-11-27, Ollama's default 4K window): far below our limit.
+        (3327, 300, "context_window: the server stopped at 3327 in + 300 out tokens"),
+    ],
+)
+def test_a_cut_off_reply_names_the_limit_and_carries_its_usage(
+    prompt_tokens, completion_tokens, expected
+):
+    body = completion(content="")
+    body["choices"][0]["finish_reason"] = "length"
+    body["usage"] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+    with pytest.raises(ChatModelError) as exc:
+        call(model(Server((200, body))))
+    assert str(exc.value).startswith(expected)
+    assert (exc.value.input_tokens, exc.value.output_tokens) == (prompt_tokens, completion_tokens)
+
+
+def test_the_output_limit_comes_from_settings():
+    from diagnoser.wiring import build_deps_from_settings
+
+    s = Settings(
+        _env_file=None,
+        llm_model="m",
+        openai_api_key="sk-x",
+        llm_max_output_tokens=8192,
+        incident_api_token="t" * 32,
+        slack_bot_token="xoxb-x",
+        slack_signing_secret="s",
+        slack_channel_id="C",
+        approver_allowlist="U",
+        approval_signing_key="ab" * 32,
+        executor_url="http://127.0.0.1:8080",
+    )
+    built = build_deps_from_settings(s, env={"EXECUTOR_DEV_TOKEN": "d" * 40})
+    assert built.deps.reasoner._max_output_tokens == 8192

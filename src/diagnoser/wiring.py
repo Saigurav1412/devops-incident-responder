@@ -146,6 +146,7 @@ def build_deps_from_settings(
         max_iterations=settings.max_iterations,
         max_tool_calls=settings.max_tool_calls,
         max_replans=settings.max_replans,
+        max_output_tokens=settings.llm_max_output_tokens,
     )
     bot_token = settings.slack_bot_token  # checked by startup_problems; re-checked for mypy/-O
     if bot_token is None:

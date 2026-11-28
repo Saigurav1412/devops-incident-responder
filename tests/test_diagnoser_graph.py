@@ -26,7 +26,7 @@ from contracts import (
     RejectionInfo,
     RemediateRequest,
 )
-from diagnoser.fakes import FakeExecutorClient, ScriptedReasoner
+from diagnoser.fakes import EVIDENCE_ARGV, FakeExecutorClient, ScriptedReasoner
 from diagnoser.graph import build_graph, new_incident_state, resume_with, thread_config
 from diagnoser.nodes import (
     APPROVAL_INTERRUPT_KIND,
@@ -557,7 +557,7 @@ def test_health_check_uses_health_url_from_config():
     executor = FakeExecutorClient(health_url=url, clock=FakeClock())
     reasoner = ScriptedReasoner(
         plans=[[hyp("postgres is down")]],
-        commands=[None],  # no diagnostic needed; this test is about the health check
+        commands=[EVIDENCE_ARGV],  # cause evidence (needed to confirm); test is about health
         assessments=[[hyp("postgres is down", "confirmed")]],
         proposals=[FixProposal("restart_service", {"service": "db"}, "db exited")],
     )
@@ -820,3 +820,66 @@ def test_health_check_waits_back_off_within_the_settle_window():
     assert health_check_waits(0.5, 1) == []  # first wait doesn't fit
     for settle, initial in [(20, 1), (60, 1), (7, 1), (120, 0.5)]:
         assert sum(health_check_waits(settle, initial)) <= settle
+
+
+# ---------------------------------------------------------------------------------------------
+# No confirmation without cause evidence (first live LLM runs, 2026-11-27)
+# ---------------------------------------------------------------------------------------------
+# gemma4 confirmed "the proxy is unhealthy" from one curl of /health (which only repeats the
+# alert's symptom) and proposed restarting the wrong service. A confirm now needs at least one
+# completed diagnostic that isn't a curl.
+
+CURL_HEALTH = ["curl", "-f", "-s", "-S", "-i", "http://127.0.0.1:8088/health"]
+
+
+def _diag(argv, state="completed"):
+    from contracts import DiagnoseRequest, Observation, RejectionInfo
+
+    result = (
+        CommandResult(exit_code=0, stdout="x", stderr="", truncated=False, duration_ms=1)
+        if state == "completed"
+        else RejectionInfo(reason="no", rule_id="argv")
+    )
+    return Observation(
+        task_id="t",
+        skill="diagnose",
+        request=DiagnoseRequest(incident_id="inc-1", command=argv),
+        state=state,
+        result=result,
+        observed_at=T0,
+    )
+
+
+def test_cause_evidence_means_a_completed_non_curl_diagnostic():
+    from diagnoser.nodes import has_cause_evidence
+
+    assert not has_cause_evidence([])
+    assert not has_cause_evidence([_diag(CURL_HEALTH)])  # symptom only
+    assert not has_cause_evidence([_diag(LOGS_CMD, state="rejected")])  # never ran
+    assert has_cause_evidence([_diag(CURL_HEALTH), _diag(LOGS_CMD)])
+
+
+def test_without_evidence_a_confirm_is_ignored_but_refutes_still_apply():
+    current = [hyp("a", hid="h1"), hyp("b", hid="h2")]
+    assessed = [hyp("a", "confirmed", "h1"), hyp("b", "refuted", "h2")]
+    merged, ignored = apply_assessment(current, assessed, allow_confirm=False)
+    assert [h.status for h in merged] == ["open", "refuted"]
+    assert ignored == ["confirm h1 without cause evidence"]
+
+
+def test_graph_keeps_diagnosing_until_there_is_cause_evidence():
+    # The model confirms every time; the first diagnostic is only a curl (like live run 2).
+    ok = CommandResult(exit_code=22, stdout="", stderr="503", truncated=False, duration_ms=1)
+    executor = FakeExecutorClient(diagnose_results={tuple(CURL_HEALTH): ok}, clock=FakeClock())
+    reasoner = ScriptedReasoner(
+        plans=[[hyp("the proxy is unhealthy")]],
+        commands=[CURL_HEALTH, EVIDENCE_ARGV],
+        assessments=[[hyp("the proxy is unhealthy", "confirmed")]],
+        proposals=[FixProposal("restart_service", {"service": "db"}, "db exited")],
+    )
+    _, paused = start(make_deps(reasoner, executor=executor))
+
+    assert "__interrupt__" in paused  # a proposal was made...
+    ran = [d.command for d in executor.diagnostics]
+    assert ran == [CURL_HEALTH, EVIDENCE_ARGV]  # ...but only after the non-curl evidence
+    assert paused["budget"].iterations == 2  # the first confirm was ignored, one more round

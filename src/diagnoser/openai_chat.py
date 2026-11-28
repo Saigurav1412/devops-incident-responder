@@ -176,9 +176,38 @@ class OpenAIChatModel:
 
         if not response.choices:
             raise ChatModelError("empty_response: no choices")
-        message = response.choices[0].message
+        choice = response.choices[0]
+        message = choice.message
         if getattr(message, "refusal", None):
             raise ChatModelError("refusal")  # the text is not logged: it may quote the prompt
+        if choice.finish_reason == "length":
+            # The reply was cut off. A cut-off answer can't be valid JSON, so it's an error, and
+            # the message says WHICH limit, because the fixes differ:
+            #   * out ~ max_tokens: our LLM_MAX_OUTPUT_TOKENS was too small;
+            #   * out well below it: the SERVER's context window is full (prompt + output).
+            # The second one is what the first live runs hit (2026-11-27, gemma4 via Ollama,
+            # default 4K window: in 3,327 + out 764 ~ 4,096 tokens, no answer text; with
+            # num_ctx 16384 the same prompt answered correctly with 912 output tokens).
+            usage = response.usage
+            tokens_in = usage.prompt_tokens if usage else 0
+            tokens_out = usage.completion_tokens if usage else 0
+            if tokens_out >= max_tokens * 0.9:
+                reason = f"output_limit: reply cut off at LLM_MAX_OUTPUT_TOKENS={max_tokens}"
+            else:
+                reason = (
+                    f"context_window: the server stopped at {tokens_in} in + {tokens_out} out "
+                    f"tokens, below LLM_MAX_OUTPUT_TOKENS={max_tokens}; raise the server's "
+                    "context length (Ollama: num_ctx / OLLAMA_CONTEXT_LENGTH)"
+                )
+            log.warning(
+                "llm reply cut off",
+                extra={
+                    "reason": reason.split(":")[0],
+                    "tokens_in": tokens_in,
+                    "tokens_out": tokens_out,
+                },
+            )
+            raise ChatModelError(reason, input_tokens=tokens_in, output_tokens=tokens_out)
         if not message.content:
             raise ChatModelError("empty_response: no content")
         usage = response.usage
