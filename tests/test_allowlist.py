@@ -51,10 +51,12 @@ ALLOWED = [
     (["docker", "exec", "ir-target-db-1", "pg_isready"], "pg_isready"),
     (["docker", "exec", "ir-target-proxy-1", "nginx", "-T"], "nginx.test_config"),
     # host
+    (["curl", "-fsS", "--max-time", "5", "http://127.0.0.1:8088/health"], "curl.get"),
+    # check_health's argv since PR #23: -f's exit code, but the 503 body is kept.
     (
-        ["curl", "-fsS", "--max-time", "5", "http://127.0.0.1:8088/health"],
+        ["curl", "-sS", "--fail-with-body", "--max-time", "5", "http://127.0.0.1:8088/health"],
         "curl.get",
-    ),  # check_health
+    ),
     (["curl", "-s", "-i", "http://127.0.0.1:8088/health"], "curl.get"),
     (["cat", "runtime/nginx.conf"], "cat"),
     (["cat", "runtime/api.env", "runtime/stack.env"], "cat"),
@@ -171,6 +173,11 @@ REJECTED = [
     (["curl", "http://127.0.0.1:8088/health", "http://127.0.0.1:8088/health"], "curl.url"),
     (["curl", "--max-time", "999", "http://127.0.0.1:8088/health"], "curl.flag_value"),
     (["curl", "-fsSo", "x", "http://127.0.0.1:8088/health"], "curl.flag"),  # -o hidden in a combo
+    (
+        ["curl", "-f", "--fail-with-body", "http://127.0.0.1:8088/health"],
+        "curl.flag",
+    ),  # curl refuses
+    (["curl", "--fail-with-body=1", "http://127.0.0.1:8088/health"], "curl.flag"),  # takes no value
     # --- cat / host tools ---
     (["cat", "/etc/passwd"], "cat.file"),
     (["cat", "known-good/nginx.conf"], "cat.file"),  # would give away the answer

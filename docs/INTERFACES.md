@@ -85,13 +85,16 @@ with `"redacted"` in `approval` and in the stored `RemediateRequest` observation
 existing ids change; a refuted hypothesis stays refuted; unknown ids, reworded statements and omitted
 hypotheses are ignored (omitted = unchanged).
 
-`check_health` sends one fixed `DiagnoseRequest` built by code, `["curl", "-fsS", "--max-time", "5",
-HEALTH_URL]`, through the normal `diagnose` skill and records it as an observation (counts as a tool
-call). Healthy = `completed` with `exit_code == 0`. **Grace period:** an unhealthy answer is retried
+`check_health` sends one fixed `DiagnoseRequest` built by code, `["curl", "-sS", "--fail-with-body",
+"--max-time", "5", HEALTH_URL]`, through the normal `diagnose` skill and records each curl as an
+observation. `--fail-with-body` exits 22 on HTTP >= 400 like `-f`, but keeps the body (the target's
+503 names the failing dependency); it needs curl >= 7.76 on the executor host. Healthy = `completed`
+with `exit_code == 0`. **Grace period:** an unhealthy answer is retried
 with exponential backoff: the first wait is `HEALTH_RETRY_INITIAL_S` (default 1), each next wait doubles,
 and no wait starts that would take the total past `HEALTH_SETTLE_S` (default 20). With the defaults
-that is curls at 0, 1, 3, 7 and 15 s (at most 5), each an observation and a tool call, and never past
-`MAX_TOOL_CALLS`. `REJECTED` is not retried. Still unhealthy after that
+that is curls at 0, 1, 3, 7 and 15 s (at most 5), each an observation. **The whole check counts as one
+tool call**, however many curls it takes: it is the graph's own deterministic step, and charging each
+curl let wrong fixes spend 19 of 30 tool calls in the first live LLM run (2026-11-29). `REJECTED` is not retried. Still unhealthy after that
 (non-zero exit, rejected, failed, executor unreachable) refutes the confirmed hypothesis. `HEALTH_SETTLE_S=0`
 = one curl. WHY: a restarted service needs seconds to answer; one curl ~20 ms after the fix refuted
 correct fixes in 10 of 25 live eval episodes (2026-11-26). `HEALTH_URL` must be one of the executor
@@ -296,7 +299,8 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
 - every argument: charset `[A-Za-z0-9._:/=-]` only, no `..` segment, ≤ 512 chars, ≤ 32 args
 - `validator.summary()` renders the allowed commands as text for the diagnoser's prompt, so the
   prompt can't drift from what the executor accepts
-- the graph's `check_health` sends `curl -fsS --max-time 5 http://127.0.0.1:8088/health` (allowed)
+- the graph's `check_health` sends `curl -sS --fail-with-body --max-time 5 http://127.0.0.1:8088/health`
+  (allowed; `-f` and `--fail-with-body` together are refused, as curl itself refuses them)
 - run by `executor.CommandRunner.diagnose()` (`src/executor/runner.py`): binary resolved only on
   `/usr/local/bin:/usr/bin:/bin` (never the inherited `$PATH`), stdin closed, environment reduced to
   `PATH`, `LANG`/`LC_ALL` and the operator-set `HOME`/`DOCKER_HOST`/`DOCKER_CONFIG`, cwd = `target/`,

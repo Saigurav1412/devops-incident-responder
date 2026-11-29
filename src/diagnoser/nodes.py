@@ -83,7 +83,11 @@ def health_check_argv(health_url: str) -> list[str]:
     -f: HTTP status >= 400 becomes a non-zero exit code, so "unhealthy" = exit code != 0.
     -sS: no progress bar, but still print errors (useful evidence in the observation).
     """
-    return ["curl", "-fsS", "--max-time", str(HEALTH_MAX_TIME_S), health_url]
+    # --fail-with-body, not -f: the same exit code (22 on HTTP >= 400), so the verdict below is
+    # unchanged, but the reply body is kept. The target's /health names the failing dependency
+    # in its 503 body; with -f the agent only ever saw "curl: (22) ... 503" (first live LLM run,
+    # 2026-11-29: it failed db-stopped with that answer one flag away).
+    return ["curl", "-sS", "--fail-with-body", "--max-time", str(HEALTH_MAX_TIME_S), health_url]
 
 
 def fix_applied(observation: Observation) -> bool:
@@ -424,7 +428,7 @@ class DiagnoserNodes:
     async def check_health(self, state: IncidentState) -> dict[str, Any]:
         """Decide, deterministically, whether the fix worked.
 
-        HOW: the graph sends one FIXED diagnostic, `curl -fsS --max-time 5 <HEALTH_URL>`,
+        HOW: the graph sends one FIXED diagnostic, `curl -sS --fail-with-body --max-time 5 <URL>`,
         through the normal executor `diagnose` skill. Healthy = the command completed with exit
         code 0. The LLM can't influence the command or read the verdict differently.
         WHY not oracle.sh: that is the eval's grader (it also writes to the stack). Keeping the
@@ -436,9 +440,12 @@ class DiagnoserNodes:
         HEALTH_RETRY_INITIAL_S, doubling, never past HEALTH_SETTLE_S in total. Found in the first live eval run: one curl
         ~20 ms after the fix refuted correct fixes and escalated 10 of 25 episodes, after four
         approvals and four restarts each. Backoff, not a fixed interval, because a WRONG fix
-        would otherwise spend up to 11 tool calls per check (Sai's probe on #16). Bounded three
-        ways (AGENTS.md rule 5): the settle window, the wait list derived from it, and
-        MAX_TOOL_CALLS (every curl counts).
+        would otherwise spend up to 11 tool calls per check (Sai's probe on #16). Bounded (AGENTS.md
+        rule 5) by the settle window and the wait list derived from it: at most 5 curls.
+        BUDGET: the whole check counts as ONE tool call, however many curls it takes. It is the
+        graph's own deterministic step, not the agent's choice; charging every curl let wrong
+        fixes eat the diagnosis budget (first live LLM run, 2026-11-29: 19 of 30 tool calls were
+        health curls, the last check cut short by the cap).
         Not retried: REJECTED (policy refused the health URL; asking again won't change it).
 
         If still unhealthy, the hypothesis we acted on was wrong (or incomplete), so it is marked
@@ -452,7 +459,6 @@ class DiagnoserNodes:
         # 0 s settle = exactly one curl; otherwise one now plus one after each wait.
         waits = health_check_waits(settings.health_settle_s, settings.health_retry_initial_s)
         max_attempts = 1 + len(waits)
-        calls_left = settings.max_tool_calls - state["budget"].tool_calls
         observations = list(state["observations"])
         attempts, healthy = 0, False
         while True:
@@ -464,12 +470,7 @@ class DiagnoserNodes:
                 and isinstance(observation.result, CommandResult)
                 and observation.result.exit_code == 0
             )
-            if (
-                healthy
-                or observation.state == "rejected"
-                or attempts >= max_attempts
-                or attempts >= calls_left
-            ):
+            if healthy or observation.state == "rejected" or attempts >= max_attempts:
                 break
             await self.deps.sleep(waits[attempts - 1])
         self._log(
@@ -482,7 +483,7 @@ class DiagnoserNodes:
 
         update: dict[str, Any] = {
             "observations": observations,
-            "budget": self._add_budget(state, tool_calls=attempts),
+            "budget": self._add_budget(state, tool_calls=1),  # one check, however many curls
         }
         if not healthy:
             update["hypotheses"] = [

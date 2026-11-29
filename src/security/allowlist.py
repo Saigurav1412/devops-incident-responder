@@ -473,10 +473,13 @@ class CommandValidator:
 
     def _check_curl(self, args: Sequence[str]) -> str:
         cp = self.policy.curl
-        _, pos = _parse_flags(
+        flags, pos = _parse_flags(
             args,
             [
                 _Flag(("-f", "--fail"), "bool"),
+                # Like -f (exit 22 on HTTP >= 400) but still prints the body: the target's
+                # /health names the failing dependency in its 503 body (curl >= 7.76).
+                _Flag(("--fail-with-body",), "bool"),
                 _Flag(("-s", "--silent"), "bool"),
                 _Flag(("-S", "--show-error"), "bool"),
                 _Flag(("-i", "--include"), "bool"),
@@ -487,6 +490,9 @@ class CommandValidator:
         # Everything that writes files (-o, -O), sends data (-d, -F, -T), changes method (-X),
         # adds headers (-H, e.g. "Metadata-Flavor: Google"), follows redirects (-L), reads a
         # config (-K) or takes the URL from a flag (--url) was refused by the parser above.
+        if "--fail" in flags and "--fail-with-body" in flags:
+            # curl itself refuses the pair (exit 2); say why here instead.
+            raise _Reject("curl.flag", "use either -f/--fail or --fail-with-body, not both")
         if len(pos) != 1 or pos[0] not in cp.urls:
             raise _Reject("curl.url", f"curl may only GET: {', '.join(cp.urls)}")
         return "curl.get"
@@ -558,7 +564,7 @@ class CommandValidator:
             if progs.nginx:
                 lines.append(f"- docker exec {container} nginx {'|'.join(progs.nginx.flags)}")
         lines += [
-            f"- curl [-f] [-s] [-S] [-i] [--max-time N<= {p.curl.max_time_s}] URL, URL one of: {', '.join(p.curl.urls)}",
+            f"- curl [-f | --fail-with-body] [-s] [-S] [-i] [--max-time N<= {p.curl.max_time_s}] URL, URL one of: {', '.join(p.curl.urls)}",
             f"- cat FILE..., FILE one of: {', '.join(p.readable_files)}",
             "- df [-h] · free [-m|-h] · uptime",
         ]
