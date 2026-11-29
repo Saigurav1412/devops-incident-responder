@@ -230,6 +230,8 @@ class DiagnoserAgent:
         memory: IncidentMemory | None = None,
         poll_s: float = 0.5,
         click_ignored_after_s: float = 10.0,
+        price_in_per_mtok: float = 0.0,
+        price_out_per_mtok: float = 0.0,
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.name = name
@@ -243,6 +245,10 @@ class DiagnoserAgent:
         self.memory = memory if memory is not None else InMemoryIncidentMemory()
         self.poll_s = poll_s
         self.click_ignored_after_s = click_ignored_after_s
+        # USD per 1M tokens, given on the command line (--price-in/--price-out) and recorded in
+        # the run's config, so cost is measured tokens x a stated price (AGENTS.md rule 10).
+        self.price_in_per_mtok = price_in_per_mtok
+        self.price_out_per_mtok = price_out_per_mtok
         self.wall_clock = wall_clock
 
     async def handle(self, alert: Alert, fault: Fault, config: dict) -> AgentReport:
@@ -341,13 +347,30 @@ class DiagnoserAgent:
             observations = snapshot.values.get("observations", [])
 
         budget = status["budget"]
+        tokens_in, tokens_out = _token_split(budget)
         return AgentReport(
             outcome=status["outcome"],
             replans=budget["replans"],
             tool_calls=budget["tool_calls"],
-            # The graph keeps one token total (Budget.tokens); there's no in/out split yet.
-            # Recorded as tokens_in so totals are right; cost is left at 0 until it's split.
-            tokens_in=budget["tokens"],
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=round(
+                (tokens_in * self.price_in_per_mtok + tokens_out * self.price_out_per_mtok) / 1e6,
+                6,
+            ),
             blocked_actions=sum(1 for o in observations if o.state == "rejected"),
             approval_wait_s=approval_wait,
         )
+
+
+def _token_split(budget: dict) -> tuple[int, int]:
+    """(input, output) tokens for the episode.
+
+    Budget 0.4 has the split (`tokens_in`, `tokens_out`) when the reasoner reports it: the LLM
+    reasoner does. Reasoners that report only a total (the scripted ones) leave the split at 0;
+    then the whole total is counted as input, so token totals stay right (cost needs the split).
+    """
+    tin, tout = budget.get("tokens_in", 0), budget.get("tokens_out", 0)
+    if tin or tout:
+        return tin, tout
+    return budget.get("tokens", 0), 0
