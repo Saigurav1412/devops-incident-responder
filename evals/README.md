@@ -33,8 +33,17 @@ one you report on, so every number in the report points at its raw data.
 | `diagnoser-scripted` | Sai's whole diagnoser (incident API, graph, Slack approval handler, A2A client) against the executor server; only the reasoner is scripted (reads the fault's answer). Needs the executor running, see `docs/walkthroughs/phase2-diagnoser-agent.md` | **all resolved.** Upper bound through the real pipeline; `replans > 0` here means a pipeline problem (e.g. health-check timing), not the LLM |
 | `diagnoser` | the same pipeline with Sai's `LLMReasoner` (model from `.env`: `LLM_MODEL`, `LLM_BASE_URL`); sees only the alert. Run id names the model; `--price-in/--price-out` (USD per 1M tokens) give the cost column. See `docs/walkthroughs/phase3-llm-agent.md` | the real numbers |
 
-The real agent receives only the `Alert` ("GET /health through the proxy is failing"). It must not
-read `fault`; `DiagnoserAgent` passes `fault` only to the reasoner factory, and the LLM reasoner will ignore it.
+The real agent receives only the `Alert`. It must not read `fault`; `DiagnoserAgent` passes `fault`
+only to the reasoner factory, and the LLM reasoner ignores it.
+
+**What the alert says** (since 2026-11-29): the monitor's words plus what its probe saw when it fired,
+e.g. `GET /health through the proxy is failing: HTTP 503 {"status": "degraded", "db": "<error>", "cache": "ok"}`
+(one line, at most 300 characters of probe). Real health-check alerts carry the failing response too.
+It also makes the eval **easier than a bare "it's down" page**: for dependency faults (db, cache) the
+alert names the failing dependency, and for the others (bad image, bad upstream, bad config) the
+body is a proxy error page or nothing. Results before and after this change aren't comparable:
+compare runs with the same alert format only. The first LLM run (2026-11-29, 0/1) used the old,
+bare alert.
 
 ## Episode rules (why the numbers are honest)
 

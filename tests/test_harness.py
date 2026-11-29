@@ -37,6 +37,13 @@ class FakeOps:
     async def healthy(self, fault):
         return not self.broken
 
+    async def probe(self):
+        return (
+            'HTTP 503 {"status": "degraded", "db": "OperationalError: refused"}'
+            if self.broken
+            else ""
+        )
+
 
 class FixingAgent:
     name = "fixer"
@@ -260,3 +267,63 @@ def test_timeout_after_fixing_is_not_resolved():
         timing=Timing(poll_s=0, inject_check_s=0.05, settle_s=0.05, timeout_s=0.1),
     ).record
     assert (rec.outcome, rec.resolved, rec.time_to_resolve_s) == ("timeout", False, None)
+
+
+def test_the_alert_carries_what_the_monitor_saw():
+    # 2026-11-29: the LLM agent failed db-stopped with the answer in /health's 503 body, which
+    # its `curl -f` checks never showed. The monitor's probe now goes into the alert.
+    seen = []
+
+    class Recorder:
+        name = "recorder"
+
+        async def handle(self, alert, fault, config):
+            seen.append(alert.summary)
+            return AgentReport(outcome="escalated")
+
+    episode(Recorder(), FakeOps())
+    assert seen == [
+        'GET /health through the proxy is failing: HTTP 503 {"status": "degraded",'
+        ' "db": "OperationalError: refused"}'
+    ]
+
+
+def test_alert_summary_is_one_capped_line():
+    from evals.faults import ALERT_BASE, PROBE_MAX_CHARS, alert_summary
+
+    assert alert_summary("") == ALERT_BASE
+    s = alert_summary("HTTP 503 line1\nline2\r\n\t" + "x" * 1000)
+    assert "\n" not in s and "\r" not in s and "\t" not in s
+    assert len(s) <= len(ALERT_BASE) + 2 + PROBE_MAX_CHARS
+
+
+def test_script_ops_probe_reports_status_and_body_or_no_response():
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from evals.faults import ScriptFaultOps
+
+    class Degraded(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 (http.server's naming)
+            body = b'{"status": "degraded", "db": "refused", "cache": "ok"}'
+            self.send_response(503)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):  # keep test output quiet
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Degraded)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/health"
+        got = asyncio.run(ScriptFaultOps(health_url=url).probe())
+        assert got == 'HTTP 503 {"status": "degraded", "db": "refused", "cache": "ok"}'
+    finally:
+        srv.shutdown()
+        srv.server_close()  # shutdown() alone leaves the socket listening
+    port = srv.server_port  # now closed
+    got = asyncio.run(ScriptFaultOps(health_url=f"http://127.0.0.1:{port}/health").probe())
+    assert got.startswith("no response (")

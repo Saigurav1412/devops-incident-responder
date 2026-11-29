@@ -55,13 +55,30 @@ class FaultOps(Protocol):
     async def reset(self, fault: Fault) -> bool: ...
     async def inject(self, fault: Fault) -> bool: ...
     async def healthy(self, fault: Fault) -> bool: ...
+    # What the monitor saw when it fired: one line for the alert (see `alert_summary`).
+    async def probe(self) -> str: ...
+
+
+# Alert text: the monitor's own words plus what its probe saw. Capped well under Alert.summary's
+# 500 characters; the reasoner puts the whole alert in a fenced data block (it's untrusted-ish).
+ALERT_BASE = "GET /health through the proxy is failing"
+PROBE_MAX_CHARS = 300
+
+
+def alert_summary(probe: str) -> str:
+    """The alert summary for a probe result: `ALERT_BASE: <probe>`, or just ALERT_BASE."""
+    probe = " ".join(probe.split())[:PROBE_MAX_CHARS]  # one line, no control characters
+    return f"{ALERT_BASE}: {probe}" if probe else ALERT_BASE
 
 
 class ScriptFaultOps:
     """Runs the fault's own scripts. Each returns True on exit 0. Output goes to the harness log."""
 
-    def __init__(self, script_timeout_s: int = 180) -> None:
+    def __init__(
+        self, script_timeout_s: int = 180, health_url: str = "http://127.0.0.1:8088/health"
+    ) -> None:
         self.timeout = script_timeout_s
+        self.health_url = health_url
 
     async def _run(self, script: Path) -> bool:
         proc = await asyncio.create_subprocess_exec(
@@ -82,3 +99,20 @@ class ScriptFaultOps:
 
     async def healthy(self, fault: Fault) -> bool:
         return await self._run(fault.dir / fault.spec.oracle)
+
+    async def probe(self) -> str:
+        """One GET of the health URL, the way a real health-check monitor sees it when it fires:
+        the HTTP status and the response body (the target's /health returns 503 with the error for
+        each dependency). Real alerting tools (e.g. Prometheus blackbox probes) carry this too.
+
+        WHY it's in the alert: on 2026-11-29 the LLM agent failed db-stopped with the answer in
+        this body; its own health checks used `curl -f`, which drops the body. The eval README
+        notes that this makes the alert more informative (realistic, and easier)."""
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as http:
+                r = await http.get(self.health_url)
+            return f"HTTP {r.status_code} {r.text}"
+        except httpx.HTTPError as exc:
+            return f"no response ({type(exc).__name__})"

@@ -43,7 +43,7 @@ from pathlib import Path
 
 from contracts import Alert, EpisodeRecord
 from evals.agents import Agent, AgentReport, NoopAgent, ScriptedAgent, ScriptedApprover
-from evals.faults import REPO, Fault, FaultOps, ScriptFaultOps, load_faults
+from evals.faults import REPO, Fault, FaultOps, ScriptFaultOps, alert_summary, load_faults
 from evals.metrics import render_markdown, summarize
 from obs.logging import configure_logging, get_logger
 
@@ -94,12 +94,13 @@ async def run_episode(
                 return EpisodeResult(None, "inject_did_not_break_stack")
             await sleep(timing.poll_s)
 
-        # 4: the agent sees only an alert, like a real page.
+        # 4: the agent sees only an alert, like a real page: the monitor's words plus what its
+        # probe saw (status + body), as a real health-check alert carries.
         alert = Alert(
             alert_id=f"{run_id}-{fault.id}-r{repeat}",
             source="eval_harness",
             service="proxy",
-            summary="GET /health through the proxy is failing",
+            summary=alert_summary(await ops.probe()),
             fired_at=datetime.now(UTC),
         )
         started = clock()
@@ -350,6 +351,13 @@ def build_diagnoser_agent(name: str, *, price_in: float = 0.0, price_out: float 
     )
 
 
+def _health_url() -> str:
+    """The URL the harness's monitor probes for the alert: the same one the agent checks."""
+    from config import get_settings
+
+    return get_settings().health_url
+
+
 def _slug(text: str) -> str:
     """A model name as a run-id part: gemma4-16k, gpt-5.4-mini -> safe for a directory name."""
     out = "".join(c if c.isalnum() or c in ".-" else "-" for c in text.lower()).strip("-.")
@@ -410,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         run_suite(
             faults,
             agent,
-            ScriptFaultOps(),
+            ScriptFaultOps(health_url=_health_url()),
             runs=args.runs,
             out_dir=out_dir,
             run_id=run_id,
