@@ -28,6 +28,7 @@ import json
 import re
 import secrets
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -61,7 +62,7 @@ PROMPT_VERSION = "v1"
 # Prompt-size caps. WHY: a log dump must not crowd out the instructions or blow the token cap in
 # one call. Tails, because the newest lines of a log are usually the ones that matter.
 OUTPUT_TAIL_CHARS = 2_000  # per stdout/stderr, per observation
-RECENT_OBSERVATIONS = 12  # shown in full; older ones are listed without output
+RECENT_OBSERVATIONS = 12  # entries shown with output; older ones are listed without it
 TEXT_CHARS = 300  # recalled-memory fields, hypothesis statements
 POLICY_CHARS = 8_000  # each policy summary (Om's are ~1 KB today)
 BAD_REPLY_CHARS = 2_000  # how much of an invalid reply is echoed back in the repair turn
@@ -230,6 +231,42 @@ def _observation_payload(n: int, obs: Observation, *, with_output: bool) -> dict
     return item
 
 
+def _same_result(a: Observation, b: Observation) -> bool:
+    """Same request and an identical answer, so merging them loses nothing.
+
+    WHY: check_health retries its fixed curl (PR #16), so a fix that didn't work leaves up to ~11
+    identical observations. Listed one by one they would fill the output window and push the
+    diagnostic evidence out of the prompt right when the replan needs it. Only exact repeats are
+    merged: a different exit code, state or output starts a new entry. Timing is ignored:
+    real curls never take the same number of ms (Om's live log on #18: 12, 11, 12, 16, 11), and
+    the prompt doesn't show `duration_ms` anyway, so ignoring it loses nothing the model sees.
+    """
+    return (
+        a.skill == b.skill
+        and a.request.model_dump(exclude={"approval_token"})
+        == b.request.model_dump(exclude={"approval_token"})
+        and a.state == b.state
+        and _result_key(a) == _result_key(b)
+    )
+
+
+def _result_key(o: Observation) -> Any:
+    """The observation's result minus its timing (what "the same answer" means here)."""
+    r = o.result
+    return r.model_dump(exclude={"duration_ms"}) if isinstance(r, CommandResult) else r
+
+
+def _merge_repeats(observations: list[Observation]) -> list[tuple[int, int, Observation]]:
+    """Runs of identical consecutive observations -> (first n, last n, observation), 1-based."""
+    runs: list[tuple[int, int, Observation]] = []
+    for i, o in enumerate(observations, start=1):
+        if runs and _same_result(runs[-1][2], o):
+            runs[-1] = (runs[-1][0], i, runs[-1][2])
+        else:
+            runs.append((i, i, o))
+    return runs
+
+
 def _recalled_payload(record: IncidentRecord) -> dict[str, Any]:
     return {
         "symptoms": _clip(record.symptoms),
@@ -281,14 +318,20 @@ def render_incident(state: IncidentState, settings_view: dict[str, int], nonce: 
         "",
     ]
     observations = state["observations"]
-    first_full = max(0, len(observations) - RECENT_OBSERVATIONS)
-    payload = [
-        _observation_payload(i + 1, o, with_output=i >= first_full)
-        for i, o in enumerate(observations)
-    ]
+    runs = _merge_repeats(observations)
+    # The output window counts ENTRIES (after merging), not raw observations.
+    first_full = max(0, len(runs) - RECENT_OBSERVATIONS)
+    payload = []
+    for j, (first, last, o) in enumerate(runs):
+        item = _observation_payload(first, o, with_output=j >= first_full)
+        if last > first:
+            item["n_last"] = last
+            item["repeated"] = last - first + 1
+        payload.append(item)
     parts += [
-        f"## Observations ({len(observations)}, oldest first; output shown for the last "
-        f"{min(len(observations), RECENT_OBSERVATIONS)})",
+        f"## Observations ({len(observations)} in {len(runs)} entries, oldest first; identical "
+        f"consecutive results merged with a `repeated` count; output shown for the last "
+        f"{min(len(runs), RECENT_OBSERVATIONS)} entries)",
         fence.wrap(payload) if payload else "none yet",
         "",
         "## Budget",
@@ -302,6 +345,22 @@ def render_incident(state: IncidentState, settings_view: dict[str, int], nonce: 
 # ---------------------------------------------------------------------------------------------
 # The reasoner
 # ---------------------------------------------------------------------------------------------
+
+
+@dataclass
+class _Usage:
+    """Tokens spent on one question, all attempts included (failed ones too)."""
+
+    tokens_in: int = 0
+    tokens_out: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.tokens_in + self.tokens_out
+
+    def reasoned[T](self, value: T) -> Reasoned[T]:
+        return Reasoned(value, self.total, self.tokens_in, self.tokens_out)
+
 
 _ROLES = {
     "plan": ("diagnoser_planner", PlanAnswer),
@@ -362,7 +421,7 @@ class LLMReasoner:
 
     async def _ask[A: _Answer](
         self, role: str, state: IncidentState, model: type[A]
-    ) -> tuple[A | None, int]:
+    ) -> tuple[A | None, _Usage]:
         """One question to the model, with up to `repair_attempts` corrections.
 
         Returns (answer or None, tokens used). Never raises for model or policy failures: the
@@ -373,7 +432,7 @@ class LLMReasoner:
             policy = await self._policy_text()
         except ExecutorClientError as exc:
             log.warning("executor policy unavailable", extra={**ctx, "error": str(exc)})
-            return None, 0
+            return None, _Usage()
 
         system = (
             self._common.text.format(
@@ -388,7 +447,7 @@ class LLMReasoner:
             ChatMessage("user", render_incident(state, self._limits, self._nonce())),
         ]
         schema = model.model_json_schema()
-        tokens = 0
+        usage = _Usage()
         for attempt in range(1 + self._repair_attempts):
             try:
                 result = await self._chat.complete(
@@ -400,8 +459,9 @@ class LLMReasoner:
             except ChatModelError as exc:
                 # Not retried here: provider-level retries/backoff are the adapter's job.
                 log.warning("llm call failed", extra={**ctx, "attempt": attempt, "error": str(exc)})
-                return None, tokens
-            tokens += result.tokens
+                return None, usage
+            usage.tokens_in += result.input_tokens
+            usage.tokens_out += result.output_tokens
             try:
                 answer = parse_answer(result.text, model)
             except ValueError as exc:
@@ -417,29 +477,29 @@ class LLMReasoner:
                     ),
                 ]
                 continue
-            log.info("llm answer ok", extra={**ctx, "attempt": attempt, "tokens": tokens})
-            return answer, tokens
-        return None, tokens
+            log.info("llm answer ok", extra={**ctx, "attempt": attempt, "tokens": usage.total})
+            return answer, usage
+        return None, usage
 
     async def plan(self, state: IncidentState) -> Reasoned[list[Hypothesis]]:
-        answer, tokens = await self._ask("plan", state, PlanAnswer)
+        answer, usage = await self._ask("plan", state, PlanAnswer)
         if answer is None:
-            return Reasoned([], tokens)
+            return usage.reasoned([])
         # Placeholder ids: plan_hypotheses renumbers them (h1, h2, ...) in code.
         hypotheses = [
             Hypothesis(id=f"new{i + 1}", statement=h.statement, evidence_needed=h.evidence_needed)
             for i, h in enumerate(answer.hypotheses)
         ]
-        return Reasoned(hypotheses, tokens)
+        return usage.reasoned(hypotheses)
 
     async def next_command(self, state: IncidentState) -> Reasoned[list[str] | None]:
-        answer, tokens = await self._ask("next_command", state, CommandAnswer)
-        return Reasoned(answer.command if answer else None, tokens)
+        answer, usage = await self._ask("next_command", state, CommandAnswer)
+        return usage.reasoned(answer.command if answer else None)
 
     async def assess(self, state: IncidentState) -> Reasoned[list[Hypothesis]]:
-        answer, tokens = await self._ask("assess", state, AssessAnswer)
+        answer, usage = await self._ask("assess", state, AssessAnswer)
         if answer is None:
-            return Reasoned([], tokens)  # omitted = unchanged
+            return usage.reasoned([])  # omitted = unchanged
         current = {h.id: h for h in state["hypotheses"]}
         assessed = []
         for a in answer.assessments:
@@ -454,16 +514,21 @@ class LLMReasoner:
                 assessed.append(
                     known.model_copy(update={"status": a.status, "confidence": a.confidence})
                 )
-        return Reasoned(assessed, tokens)
+        return usage.reasoned(assessed)
 
     async def propose(self, state: IncidentState) -> Reasoned[FixProposal]:
-        answer, tokens = await self._ask("propose", state, ProposeAnswer)
+        answer, usage = await self._ask("propose", state, ProposeAnswer)
         if answer is None:
-            raise ReasonerError("no valid fix proposal from the model", tokens=tokens)
+            raise ReasonerError(
+                "no valid fix proposal from the model",
+                tokens=usage.total,
+                tokens_in=usage.tokens_in,
+                tokens_out=usage.tokens_out,
+            )
         proposal = FixProposal(
             action=answer.action,
             params={p.name: p.value for p in answer.params},
             rationale=answer.rationale,
             rollback=answer.rollback,
         )
-        return Reasoned(proposal, tokens)
+        return usage.reasoned(proposal)
