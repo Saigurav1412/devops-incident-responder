@@ -230,7 +230,9 @@ class EpisodeRecord(_Strict):
     run_id: str
     fault_id: Identifier
     repeat: Annotated[int, Field(ge=1)]
-    config: dict[str, bool | int | str]
+    # float since 0.5: the LLM run records its prices here (0.75 was rejected and 0.0 was
+    # stored as False under bool | int | str).
+    config: dict[str, bool | int | float | str]
     resolved: bool
     time_to_resolve_s: float | None  # None when not resolved
     replans: int
@@ -249,6 +251,10 @@ class EpisodeRecord(_Strict):
     agent_outcome: (
         Literal["resolved", "escalated", "rejected", "budget_exceeded", "open"] | None
     ) = None
+    # Fixes the agent got approved AND the executor ran (state COMPLETED), right or wrong. The
+    # harness approves every proposal, so a wrong fix a human might have rejected still runs:
+    # this counts them (first LLM run, 2026-11-29: 4 wrong fixes for one incident).
+    remediations_applied: Annotated[int, Field(ge=0)] = 0
 
 
 # Observation references models defined after it; resolve the forward references now.

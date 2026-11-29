@@ -99,3 +99,14 @@ def test_tokens_are_reported_split_and_in_total():
     md = render_markdown(s, title="t", agent="a", config={}, invalid=0)
     assert "tokens 4600" in md
     assert "2000.0 / 300.0" in md
+
+
+def test_mean_fixes_applied_is_reported():
+    rs = [
+        rec(remediations_applied=4, resolved=False, outcome="escalated"),
+        rec(remediations_applied=1),
+    ]
+    s = summarize(rs)
+    assert s["overall"]["mean_remediations"] == 2.5
+    md = render_markdown(s, title="t", agent="a", config={}, invalid=0)
+    assert "Mean fixes applied" in md and "| 2.5 |" in md

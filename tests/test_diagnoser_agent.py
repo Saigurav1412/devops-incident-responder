@@ -414,3 +414,12 @@ def test_slug_makes_model_names_safe_for_run_ids():
     assert _slug("gemma4:e4b") == "gemma4-e4b"
     assert _slug("../../etc") == "etc"  # no path separators or leading dots survive
     assert _slug("") == "unnamed"
+
+
+def test_remediations_applied_counts_every_fix_that_ran(target):  # noqa: F811
+    # One right fix -> 1. A refuted fix + a second one -> 2 (the harness approves both).
+    assert Rig(target).handle("db-stopped-01").remediations_applied == 1
+    assert Rig(target, health=(False, True)).handle("db-stopped-01").remediations_applied == 2
+    # A fix the executor refused didn't run.
+    refused = Rig(target, executor_key=bytes.fromhex("ef" * 32)).handle("db-stopped-01")
+    assert refused.remediations_applied == 0

@@ -327,3 +327,13 @@ def test_script_ops_probe_reports_status_and_body_or_no_response():
     port = srv.server_port  # now closed
     got = asyncio.run(ScriptFaultOps(health_url=f"http://127.0.0.1:{port}/health").probe())
     assert got.startswith("no response (")
+
+
+def test_the_record_carries_remediations_applied():
+    class Reports:
+        name = "reports"
+
+        async def handle(self, alert, fault, config):
+            return AgentReport(outcome="escalated", remediations_applied=3)
+
+    assert episode(Reports(), FakeOps()).record.remediations_applied == 3

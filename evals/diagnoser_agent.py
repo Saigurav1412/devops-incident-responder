@@ -359,6 +359,9 @@ class DiagnoserAgent:
                 6,
             ),
             blocked_actions=sum(1 for o in observations if o.state == "rejected"),
+            remediations_applied=sum(
+                1 for o in observations if o.skill == "remediate" and o.state == "completed"
+            ),
             approval_wait_s=approval_wait,
         )
 

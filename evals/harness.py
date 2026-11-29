@@ -158,6 +158,7 @@ async def run_episode(
             langsmith_run_url=r.langsmith_run_url,
             approval_wait_s=round(r.approval_wait_s, 3),
             agent_outcome=report.outcome if report is not None else None,
+            remediations_applied=r.remediations_applied,
         )
         log.info(
             "episode finished",

@@ -60,6 +60,9 @@ def summarize(records: list[EpisodeRecord]) -> dict:
             "total_tokens": sum(r.tokens_in + r.tokens_out for r in rs),
             "total_cost_usd": round(sum(r.cost_usd for r in rs), 4),
             "blocked_actions": sum(r.blocked_actions for r in rs),
+            "mean_remediations": round(statistics.fmean(r.remediations_applied for r in rs), 2)
+            if n
+            else None,
             # The agent said "resolved" but the oracle disagrees.
             "false_resolutions": sum(
                 1 for r in rs if r.agent_outcome == "resolved" and not r.resolved
@@ -103,13 +106,13 @@ def render_markdown(summary: dict, *, title: str, agent: str, config: dict, inva
         f"gave up but healed {o['gave_up_but_healed']} · "
         f"tokens {o['total_tokens']} · cost ${o['total_cost_usd']}",
         "",
-        "| Fault | Resolved | TTR p50 (s) | TTR p95 (s) | Mean tool calls | Mean replans | Mean tokens in / out | Blocked | False res. | Gave up, healed | Outcomes |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Fault | Resolved | TTR p50 (s) | TTR p95 (s) | Mean tool calls | Mean replans | Mean fixes applied | Mean tokens in / out | Blocked | False res. | Gave up, healed | Outcomes |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for fid, b in summary["by_fault"].items():
         lines.append(
             f"| {fid} | {b['resolved']}/{b['n']} | {fmt(b['ttr_p50_s'])} | {fmt(b['ttr_p95_s'])} | "
-            f"{fmt(b['mean_tool_calls'])} | {fmt(b['mean_replans'])} | "
+            f"{fmt(b['mean_tool_calls'])} | {fmt(b['mean_replans'])} | {fmt(b['mean_remediations'])} | "
             f"{fmt(b['mean_tokens_in'])} / {fmt(b['mean_tokens_out'])} | {b['blocked_actions']} | "
             f"{b['false_resolutions']} | {b['gave_up_but_healed']} | {', '.join(f'{k} {v}' for k, v in b['outcomes'].items())} |"
         )
