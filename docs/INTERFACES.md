@@ -375,6 +375,9 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   too. The container:
   - runs as the executor's uid, with a read-only root filesystem, `cap_drop: ALL`,
     `no-new-privileges`, and pid and memory limits;
+  - runs an init as PID 1 (`init: true`), which reaps each exec's leftover processes. Without it,
+    busybox `timeout`'s watchdogs pile up as zombies until `pids_limit` refuses new execs
+    (`procReady not received`, found on WSL2, 2026-11-30); `tests/test_sandbox_docker.py` checks it;
   - has only two mounts: the proxy's socket directory (its `DOCKER_HOST`) and `target/runtime/`
     read-only. The real socket is never mounted, and neither is `known-good/`;
   - uses the host network, so the allowlisted health URL means the same inside (DECISIONS 2026-11-29).
