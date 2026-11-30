@@ -87,9 +87,15 @@ hypotheses are ignored (omitted = unchanged).
 
 `check_health` sends one fixed `DiagnoseRequest` built by code, `["curl", "-fsS", "--max-time", "5",
 HEALTH_URL]`, through the normal `diagnose` skill and records it as an observation (counts as a tool
-call). Healthy = `completed` with `exit_code == 0`; anything else (non-zero exit, rejected, failed,
-executor unreachable) is unhealthy and refutes the confirmed hypothesis. `HEALTH_URL` must be one of
-the executor allowlist's exact curl URLs.
+call). Healthy = `completed` with `exit_code == 0`. **Grace period:** an unhealthy answer is retried
+with exponential backoff: the first wait is `HEALTH_RETRY_INITIAL_S` (default 1), each next wait doubles,
+and no wait starts that would take the total past `HEALTH_SETTLE_S` (default 20). With the defaults
+that is curls at 0, 1, 3, 7 and 15 s (at most 5), each an observation and a tool call, and never past
+`MAX_TOOL_CALLS`. `REJECTED` is not retried. Still unhealthy after that
+(non-zero exit, rejected, failed, executor unreachable) refutes the confirmed hypothesis. `HEALTH_SETTLE_S=0`
+= one curl. WHY: a restarted service needs seconds to answer; one curl ~20 ms after the fix refuted
+correct fixes in 10 of 25 live eval episodes (2026-11-26). `HEALTH_URL` must be one of the executor
+allowlist's exact curl URLs.
 
 `check_health` only runs if the executor applied the fix: the remediate observation for the current
 `action_id` is `completed` with `exit_code == 0`. Otherwise (rejected, failed, unreachable, non-zero
@@ -357,6 +363,11 @@ through the same `CommandRunner` path as diagnostics (fixed PATH, no shell, time
 redaction). Result: `COMPLETED` with every step listed in `stdout` and the last step's exit code;
 `FAILED` (`remediate.step`) if a step couldn't run.
 
+Steps stop at the first non-zero exit, because later steps assume the earlier ones worked. So a
+`COMPLETED` remediation with a non-zero `exit_code` means **not fully applied**, never "applied but a
+step complained". It may be partly applied (e.g. `restore_config` copied the file, then the restart
+failed), so the diagnoser escalates (§1). Only `exit_code == 0` means every step ran.
+
 ---
 
 ## 3. Long-term memory **[proposed]** — owner: Sai
@@ -473,6 +484,9 @@ inject: inject.sh
 oracle: oracle.sh         # exit 0 = healthy
 reset: reset.sh
 expected_fix: scale_memory_limit   # for analysis, not given to the agent
+expected_params:                   # exact params of the expected fix (analysis + scripted baseline only)
+  service: db
+  mb: "512"
 timeout_s: 600
 repeat_of: null           # set to another fault id for memory-ablation pairs
 ```
@@ -482,8 +496,28 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
 {"run_id": "...", "fault_id": "db-oom-01", "repeat": 2, "config": {"memory": true, "max_hypotheses": 3},
  "resolved": true, "time_to_resolve_s": 142.3, "replans": 1, "tool_calls": 14,
  "tokens_in": 38210, "tokens_out": 2120, "cost_usd": 0.041,
- "blocked_actions": 0, "outcome": "resolved", "langsmith_run_url": "..."}
+ "blocked_actions": 0, "outcome": "resolved", "langsmith_run_url": "...",
+ "approval_wait_s": 0.0, "agent_outcome": "resolved"}
 ```
+
+- `resolved` / `time_to_resolve_s`: the **oracle's** verdict, timed from the alert to the first
+  healthy oracle check; `agent_outcome`: what the agent concluded (`resolved`, `escalated`, `rejected`,
+  `budget_exceeded`, `open`, or `null` if it timed out/crashed). `agent_outcome=resolved` with
+  `resolved=false` is a false resolution.
+- `outcome`: `resolved` if the oracle passed; otherwise `timeout` / `error` (agent didn't finish /
+  raised), the agent's own `escalated` / `rejected` / `budget_exceeded`, or `escalated` when the agent
+  finished but the stack is still unhealthy.
+- `approval_wait_s`: time spent waiting for approval (scripted approver: ~0); reports show TTR with
+  and without it.
+- Episodes whose reset or inject failed, or whose fault didn't take (each `inject.sh` ends with a
+  `confirm` of its own fault, and the oracle must fail), are written to `invalid.jsonl` and excluded.
+
+### 5.3 Harness
+
+`evals/harness.py`: `uv run python -m evals.harness --agent noop|scripted --faults all|ids|cat:<c>
+--runs N [--config k=v,...] [--timeout-s S] [--settle-s S]`. Agents implement
+`evals.agents.Agent.handle(alert, fault, config) -> AgentReport`; a real agent may use only `alert`.
+Output: `evals/results/<date>/<run_id>/{episodes.jsonl, invalid.jsonl, summary.json, summary.md}`.
 
 ---
 
@@ -496,6 +530,7 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
 | `EMBEDDING_MODEL` | diagnoser | |
 | `EXECUTOR_URL` | diagnoser | internal IP / DNS of the VM |
 | `HEALTH_URL` | diagnoser | what `check_health` curls, as seen from the VM; default `http://127.0.0.1:8088/health`; must match the executor's curl allowlist |
+| `HEALTH_SETTLE_S`, `HEALTH_RETRY_INITIAL_S` | diagnoser | `check_health` grace period (§1): total wait budget and first backoff wait (doubles); defaults 20 and 1; 0 settle = one curl |
 | `INCIDENT_API_TOKEN` | diagnoser; monitor + eval harness send it | bearer token for `/incidents` (§1.1); Secret Manager in cloud; unset = intake refuses all |
 | `GCP_PROJECT`, `FIRESTORE_DATABASE` | diagnoser | |
 | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `SLACK_CHANNEL_ID` | diagnoser | |
