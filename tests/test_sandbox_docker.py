@@ -183,3 +183,16 @@ def test_docker_from_inside_goes_through_the_proxy(args):
         _host_docker("inspect", "-f", "{{.State.Running}}", "ir-target-db-1").stdout.strip()
         == "true"
     )
+
+
+def test_many_sandboxed_execs_leave_no_processes_behind():
+    # Found live on WSL2 (2026-11-30): with `sleep` as PID 1, every sandboxed exec left busybox
+    # `timeout`'s watchdog as a zombie, and exec ~#62 failed at pids_limit (64). More execs than the
+    # limit, through the runner's own sandbox argv, then: no zombies, and an exec still works.
+    for _ in range(100):
+        out = asyncio.run(RUNNER.run_argv(RUNNER.sandbox_argv(["cat", "runtime/nginx.conf"], 5), 5))
+        assert out.state == "completed" and out.result.exit_code == 0, out.result
+    asyncio.run(asyncio.sleep(2))  # busybox's watchdog notices its command ended within ~1 s
+    stats = _host_docker("top", SANDBOX, "-o", "stat").stdout.split()[1:]
+    assert "Z" not in "".join(stats), f"zombies left: {stats}"
+    assert _inside("cat", "runtime/nginx.conf").returncode == 0

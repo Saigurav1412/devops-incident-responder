@@ -15,6 +15,9 @@ FROM alpine:3.20
 
 RUN apk add --no-cache docker-cli curl procps
 
+# docker-compose.yml sets `init: true`: busybox's `timeout` (used by sandbox_argv) leaves a
+# watchdog process behind per exec, and only an init as PID 1 reaps it.
+#
 # The container runs as the executor's uid (docker-compose.yml `user:`), so it can open the proxy
 # socket, which the proxy creates with mode 0600. HOME is a tmpfs: the docker CLI may want to
 # write ~/.docker, and the root filesystem is read-only.

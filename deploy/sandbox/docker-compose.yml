@@ -24,6 +24,11 @@ services:
     image: ir-sandbox:local
     container_name: ir-sandbox
     user: "${SANDBOX_UID:-1000}:${SANDBOX_GID:-1000}"
+    # Docker's init (tini) as PID 1, so finished processes are reaped. Without it PID 1 is
+    # `sleep`, which never reaps: busybox's `timeout` leaves its watchdog process behind on
+    # every exec, and after ~60 execs the pids_limit refused new ones ("procReady not
+    # received", found live on WSL2, 2026-11-30).
+    init: true
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

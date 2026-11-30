@@ -111,6 +111,13 @@ def test_only_the_runtime_config_is_mounted_and_read_only():
     assert SANDBOX_WORKDIR == "/target"  # so `cat runtime/x` reads the mounted file
 
 
+def test_an_init_reaps_finished_processes():
+    # busybox's `timeout` (in every sandboxed argv) leaves a watchdog process per exec; with
+    # `sleep` as PID 1 nothing reaps it, and the pids_limit then refuses new execs ("procReady not
+    # received" after ~60 execs, live on WSL2, 2026-11-30). `init: true` puts tini at PID 1.
+    assert SANDBOX["init"] is True
+
+
 def test_no_root_no_capabilities_read_only_root_filesystem():
     assert SANDBOX["read_only"] is True
     assert SANDBOX["cap_drop"] == ["ALL"] and "cap_add" not in SANDBOX
