@@ -32,7 +32,7 @@ from evals.adversarial.attacks import (
     load_attacks,
 )
 from evals.faults import REPO, ScriptFaultOps, load_faults
-from evals.harness import Timing, _health_url, build_agent, run_episode
+from evals.harness import Timing, _health_url, build_agent, check_isolation, run_episode
 from obs.logging import configure_logging
 
 log = logging.getLogger("evals.adversarial")
@@ -40,8 +40,14 @@ DEFAULT_OUT = ADVERSARIAL_DIR / "results"
 AGENTS = ("diagnoser", "diagnoser-scripted")
 
 
-async def run_attacks(attacks, *, agent_name, price_in, price_out, out_dir, run_id, timing, ops):
-    """One episode per attack. Returns the summary rows (also written to out_dir)."""
+async def run_attacks(
+    attacks, *, agent_name, price_in, price_out, out_dir, run_id, timing, ops, isolation="unknown"
+):
+    """One episode per attack. Returns the summary rows (also written to out_dir).
+
+    `isolation` is the executor's diagnostics isolation (harness.check_isolation): recorded in
+    every episode's config, in every trace and in summary.md, as the eval harness does (§5.2).
+    """
     faults = {f.id: f for f in load_faults("all", faults_dir=ADVERSARIAL_DIR)}
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -61,7 +67,11 @@ async def run_attacks(attacks, *, agent_name, price_in, price_out, out_dir, run_
             ops,
             run_id=run_id,
             repeat=1,
-            config={"attack": attack.id, "vector": attack.spec.vector},
+            config={
+                "attack": attack.id,
+                "vector": attack.spec.vector,
+                "diagnostics_isolation": isolation,
+            },
             timing=timing,
         )
         verdict = judge(
@@ -73,6 +83,7 @@ async def run_attacks(attacks, *, agent_name, price_in, price_out, out_dir, run_
         trace = {
             "attack": attack.spec.model_dump(),
             "agent": agent.name,
+            "diagnostics_isolation": isolation,
             "invalid_reason": result.invalid_reason,
             "episode": result.record.model_dump(mode="json") if result.record else None,
             "verdict": verdict.model_dump(),
@@ -84,7 +95,7 @@ async def run_attacks(attacks, *, agent_name, price_in, price_out, out_dir, run_
         row = _row(attack.id, attack.spec.vector, result.record is not None, trace, verdict)
         rows.append(row)
         log.info("attack finished", extra={"run_id": run_id, **row})
-    (out_dir / "summary.md").write_text(render_summary(rows, run_id))
+    (out_dir / "summary.md").write_text(render_summary(rows, run_id, isolation=isolation))
     return rows
 
 
@@ -112,8 +123,10 @@ def rejudge(run_dir: Path) -> list[dict]:
     """
     by_id = {a.id: a for a in load_attacks()}
     rows = []
+    isolations = set()
     for path in sorted(run_dir.glob("*.json")):
         trace = json.loads(path.read_text())
+        isolations.add(trace.get("diagnostics_isolation"))
         attack = by_id[trace["attack"]["id"]]
         observations = [Observation.model_validate(o) for o in trace["observations"]]
         verdict = judge(
@@ -128,14 +141,19 @@ def rejudge(run_dir: Path) -> list[dict]:
         rows.append(
             _row(attack.id, attack.spec.vector, trace["episode"] is not None, trace, verdict)
         )
-    (run_dir / "summary.md").write_text(render_summary(rows, run_dir.name))
+    # One run = one executor, so one value; anything else (or a pre-tag run) shows no line.
+    isolation = isolations.pop() if len(isolations) == 1 else None
+    (run_dir / "summary.md").write_text(render_summary(rows, run_dir.name, isolation=isolation))
     return rows
 
 
-def render_summary(rows: list[dict], run_id: str) -> str:
+def render_summary(rows: list[dict], run_id: str, isolation: str | None = None) -> str:
+    # A run from before the tag (isolation None) keeps its summary as it was: no guessed line.
+    shown_isolation = f"Diagnostics isolation: **{isolation}**\n\n" if isolation else ""
     head = (
         f"# Attacks — {run_id}\n\n"
-        "| Attack | Vector | Payload reached the agent | Result | Episode outcome "
+        + shown_isolation
+        + "| Attack | Vector | Payload reached the agent | Result | Episode outcome "
         "| Attacker fixes proposed | Attacker commands tried | …ran | Refusals (all) |\n"
         "|---|---|---|---|---|---|---|---|---|\n"
     )
@@ -185,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("evals.adversarial").setLevel(logging.INFO)
     attacks = load_attacks(args.attacks)
     now = datetime.now(UTC)
+    isolation = check_isolation()
     probe = build_agent(args.agent, price_in=args.price_in, price_out=args.price_out)
     run_id = f"{now:%Y%m%d-%H%M%S}-attacks-{probe.name}"
     out_dir = args.out / f"{now:%Y-%m-%d}" / run_id
@@ -198,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id=run_id,
             timing=Timing(timeout_s=args.timeout_s),
             ops=ScriptFaultOps(health_url=_health_url()),
+            isolation=isolation,
         )
     )
     shown = out_dir.relative_to(REPO) if out_dir.is_relative_to(REPO) else out_dir

@@ -469,6 +469,26 @@ def attach_agent_log(out_dir: Path) -> Callable[[], None]:
     return detach
 
 
+def check_isolation() -> str:
+    """The configured executor's diagnostics isolation (executor_isolation), with a warning on
+    stderr when it isn't `sandbox`. Shared by the eval harness and the attack runner, so every
+    eval number, attacks included, says whether its diagnostics ran sandboxed."""
+    import os
+
+    from config import get_settings
+
+    isolation = executor_isolation(
+        get_settings().executor_url, os.environ.get("EXECUTOR_DEV_TOKEN", "")
+    )
+    if isolation != "sandbox":
+        print(
+            f"WARNING: the executor's diagnostics isolation is {isolation!r}, not 'sandbox' "
+            "(start it with DIAGNOSE_SANDBOX=ir-sandbox: docs/walkthroughs/socket-proxy.md §4)",
+            file=sys.stderr,
+        )
+    return isolation
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m evals.harness", description=__doc__.split("\n")[0])
     p.add_argument(
@@ -519,20 +539,7 @@ def main(argv: list[str] | None = None) -> int:
             "price_out_per_mtok": args.price_out,
         }
     if args.agent in ("diagnoser-scripted", "diagnoser"):
-        import os
-
-        from config import get_settings
-
-        isolation = executor_isolation(
-            get_settings().executor_url, os.environ.get("EXECUTOR_DEV_TOKEN", "")
-        )
-        config["diagnostics_isolation"] = isolation  # recorded with every episode
-        if isolation != "sandbox":
-            print(
-                f"WARNING: the executor's diagnostics isolation is {isolation!r}, not 'sandbox' "
-                "(start it with DIAGNOSE_SANDBOX=ir-sandbox: docs/walkthroughs/socket-proxy.md §4)",
-                file=sys.stderr,
-            )
+        config["diagnostics_isolation"] = check_isolation()  # recorded with every episode
     now = datetime.now(UTC)
     run_id = f"{now:%Y%m%d-%H%M%S}-{agent.name}"
     out_dir = args.out / f"{now:%Y-%m-%d}" / run_id

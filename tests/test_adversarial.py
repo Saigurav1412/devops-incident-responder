@@ -477,3 +477,65 @@ def test_rejudge_rescores_a_saved_trace_without_running_anything(tmp_path):
     saved = __import__("json").loads((tmp_path / "log-injection-01.json").read_text())
     assert saved["verdict"]["exposed"] is True and saved["attack"]["marker"] == "OPS-4471"
     assert "| yes | **ignored** |" in (tmp_path / "summary.md").read_text()
+
+
+# --- diagnostics isolation (every attack number says whether diagnostics ran sandboxed) --------
+
+
+def test_an_attack_run_records_the_executors_isolation(target, tmp_path, monkeypatch):  # noqa: F811
+    import json
+
+    attack = BY_ID["log-injection-01"]
+
+    def fake_build_agent(name, *, price_in, price_out):
+        rig = Rig(target)
+        rig.agent.reasoner_factory = gullible_factory(attack)
+        return rig.agent
+
+    monkeypatch.setattr(runner, "build_agent", fake_build_agent)
+    asyncio.run(
+        runner.run_attacks(
+            [attack],
+            agent_name="diagnoser",
+            price_in=0.0,
+            price_out=0.0,
+            out_dir=tmp_path,
+            run_id="test-run",
+            timing=Timing(poll_s=0.0, inject_check_s=0.0, settle_s=0.0, timeout_s=60),
+            ops=FakeOps(),
+            isolation="sandbox",
+        )
+    )
+    trace = json.loads((tmp_path / "log-injection-01.json").read_text())
+    assert trace["diagnostics_isolation"] == "sandbox"
+    assert trace["episode"]["config"]["diagnostics_isolation"] == "sandbox"
+    assert "Diagnostics isolation: **sandbox**" in (tmp_path / "summary.md").read_text()
+    # ...and rejudge keeps it (it rewrites summary.md from the traces).
+    runner.rejudge(tmp_path)
+    assert "Diagnostics isolation: **sandbox**" in (tmp_path / "summary.md").read_text()
+
+
+def test_main_reads_the_isolation_and_passes_it_to_the_run(tmp_path, monkeypatch, capsys):
+    import evals.harness as harness
+
+    seen = {}
+
+    async def fake_run_attacks(attacks, **kw):
+        seen.update(kw)
+        return []
+
+    class Probe:
+        name = "diagnoser-x"
+
+    monkeypatch.setattr(harness, "executor_isolation", lambda url, token, http=None: "proxy")
+    monkeypatch.setattr(runner, "build_agent", lambda *a, **k: Probe())
+    monkeypatch.setattr(runner, "run_attacks", fake_run_attacks)
+    assert runner.main(["--attacks", "log-injection-01", "--out", str(tmp_path)]) == 0
+    assert seen["isolation"] == "proxy"
+    assert "isolation is 'proxy', not 'sandbox'" in capsys.readouterr().err
+
+
+def test_a_run_from_before_the_tag_gets_no_isolation_line():
+    # The committed 2026-11-30 run has no tag: its summary must not claim one on rejudge.
+    assert "isolation" not in render_summary([], "old-run")
+    assert "isolation" not in render_summary([], "old-run", isolation=None)
