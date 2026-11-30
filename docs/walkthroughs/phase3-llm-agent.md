@@ -52,9 +52,11 @@ Paste back the `ollama ps` line and the `eval rate`. If it says a CPU/GPU split,
 cat >> .env <<'EOF'
 LLM_MODEL=gemma4-16k
 LLM_BASE_URL=http://127.0.0.1:11434/v1
-# local calls take ~30-90 s (Sai's measurement on a Mac); give each call and each incident room
+# local calls take ~30-90 s at first and 1-4 min as the prompt grows (Sai's Mac, 2026-11-30)
 LLM_TIMEOUT_S=240
-MAX_WALL_CLOCK_S=1800
+# Below --timeout-s by more than one LLM call: then the agent stops itself (budget_exceeded,
+# with its own numbers) before the harness has to kill it.
+MAX_WALL_CLOCK_S=1500
 EOF
 ```
 
@@ -70,7 +72,11 @@ uv run python -m evals.harness --agent diagnoser --faults db-stopped-01 --runs 1
 kill %1; wait %1 2>/dev/null
 ```
 
-`--timeout-s` overrides the faults' 300 s, which is too short for a local model. Prices stay 0 for a
+`--timeout-s` overrides the faults' 300 s, which is too short for a local model. Keep it above
+`MAX_WALL_CLOCK_S` + `LLM_TIMEOUT_S` (1500 + 240 < 1800): with both at 1800, the harness killed every
+slow incident first (Sai's run 2026-11-30, proxy-bad-upstream-01/-02: `timeout`), and the agent
+never got to end with its own `budget_exceeded`. A timed-out episode still records what the agent
+had spent up to its last finished step (`DiagnoserAgent.partial_report`). Prices stay 0 for a
 local model. For a hosted model, pass its list price, e.g. `--price-in 0.75 --price-out 4.5`.
 
 ## 5. What to expect (honestly)

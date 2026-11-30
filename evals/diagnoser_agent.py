@@ -256,6 +256,10 @@ class DiagnoserAgent:
         self.price_in_per_mtok = price_in_per_mtok
         self.price_out_per_mtok = price_out_per_mtok
         self.wall_clock = wall_clock
+        # The incident in progress (service app + id), so partial_report() can read what was
+        # measured if the harness times the episode out mid-run. None between episodes.
+        self._inflight: tuple[Any, str | None] | None = None
+        self._approval_wait = 0.0
 
     def new_repeat(self) -> None:
         """Start a repeat with empty memory (memory_scope=repeat, the harness's default).
@@ -286,6 +290,9 @@ class DiagnoserAgent:
         )
         poster = CapturingSlackPoster()
         app = create_service(deps, poster)
+        # Known before the intake POST returns: in-process, that POST only returns once the
+        # graph pauses or ends, so a slow LLM times out INSIDE it (live run 2026-11-30).
+        self._inflight, self._approval_wait = (app, None), 0.0
         token = self.settings.incident_api_token.get_secret_value()  # set by harness_settings
         secret = self.settings.slack_signing_secret.get_secret_value()
         auth = {"Authorization": f"Bearer {token}"}
@@ -296,6 +303,7 @@ class DiagnoserAgent:
             r.raise_for_status()
             incident_id = r.json()["incident_id"]
             ctx = {"incident_id": incident_id, "fault_id": fault.id}
+            self._inflight = (app, incident_id)
 
             async def check_ran(after: str) -> None:
                 # ASGITransport returns only after the app's background task has finished (the
@@ -346,6 +354,7 @@ class DiagnoserAgent:
                         # after the resume has finished (fix, health check, any replan), and
                         # that is the agent's work, not waiting for a human. (Sai, #15 review.)
                         approval_wait += time.monotonic() - waiting_since
+                        self._approval_wait = approval_wait
                         waiting_since = None
                         body, headers = signed_click(
                             secret, value, user_id=HARNESS_APPROVER, now=self.wall_clock()
@@ -363,10 +372,46 @@ class DiagnoserAgent:
             snapshot = await app.state.service.graph.aget_state(thread_config(incident_id))
             observations = snapshot.values.get("observations", [])
 
-        budget = status["budget"]
+        self._inflight = None
+        return self._report(status["outcome"], status["budget"], observations, approval_wait)
+
+    async def partial_report(self) -> AgentReport | None:
+        """What the agent had measured when the harness gave up on it (episode timeout).
+
+        WHY: a timed-out episode was recorded with 0 tool calls and 0 tokens, although the agent
+        had worked for 30 minutes (live run 2026-11-30, gemma4-16k, proxy-bad-upstream-01: 7
+        diagnostics). Zeros are a metric that wasn't measured (AGENTS.md rule 10). The graph
+        checkpoints its state after every node, so the budget up to the last finished step is
+        still there to read; only the step that was cut off (an LLM call in flight) is missing.
+        Returns None if no incident was in progress. The outcome stays the harness's "timeout".
+        """
+        if self._inflight is None:
+            return None
+        app, incident_id = self._inflight
+        self._inflight = None
+        graph = app.state.service.graph
+        if incident_id is None:
+            # Timed out inside the intake POST, before its answer named the incident. This app
+            # (one per episode) has a fresh checkpointer, so its only thread is this incident.
+            threads = {
+                t.config["configurable"]["thread_id"] async for t in graph.checkpointer.alist(None)
+            }
+            if len(threads) != 1:
+                return None  # can't tell which incident: don't guess
+            (incident_id,) = threads
+        snapshot = await graph.aget_state(thread_config(incident_id))
+        budget = snapshot.values.get("budget")
+        if budget is None:
+            return None
+        observations = snapshot.values.get("observations", [])
+        return self._report("open", budget.model_dump(), observations, self._approval_wait)
+
+    def _report(
+        self, outcome: str, budget: dict, observations: list, approval_wait: float
+    ) -> AgentReport:
         tokens_in, tokens_out = _token_split(budget)
         return AgentReport(
-            outcome=status["outcome"],
+            outcome=outcome,
             replans=budget["replans"],
             tool_calls=budget["tool_calls"],
             tokens_in=tokens_in,
