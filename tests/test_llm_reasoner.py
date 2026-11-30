@@ -578,3 +578,19 @@ def test_a_failed_call_still_charges_what_it_cost():
         777,
         1677,
     )
+
+
+def test_the_prompt_explains_every_notation_the_policy_summary_uses():
+    # Live run 2026-11-30 (gemma4-16k): the model sent ["nginx", "-t|-T"], copied from the policy
+    # line `nginx -t|-T`, and lost a step to the argv.charset rejection. The common prompt now
+    # explains the notation; this ties it to the executor's real summary, so a new symbol there
+    # fails here until the prompt explains it too.
+    from security import CommandValidator
+
+    summary = CommandValidator().summary()
+    common = prompts.load("diagnoser_common", "v2").text
+    used = [sym for sym in ("|", "[", "]", "...", "<=") if sym in summary]
+    assert used, "the summary uses no notation? then this test is stale"
+    (never,) = [line for line in common.splitlines() if line.startswith("Never put ")]
+    for sym in used:
+        assert f"`{sym}`" in never, f"the prompt doesn't tell the model never to type {sym!r}"
