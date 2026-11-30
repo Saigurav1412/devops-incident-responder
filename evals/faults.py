@@ -67,7 +67,9 @@ PROBE_MAX_CHARS = 300
 
 def alert_summary(probe: str) -> str:
     """The alert summary for a probe result: `ALERT_BASE: <probe>`, or just ALERT_BASE."""
-    probe = " ".join(probe.split())[:PROBE_MAX_CHARS]  # one line, no control characters
+    # One line (split() also breaks on U+2028 etc.), then printable characters only: split()
+    # leaves ESC, NUL and DEL in place (Sai's #22 review), which matter for logs and terminals.
+    probe = "".join(c for c in " ".join(probe.split()) if c.isprintable())[:PROBE_MAX_CHARS]
     return f"{ALERT_BASE}: {probe}" if probe else ALERT_BASE
 
 

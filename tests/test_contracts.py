@@ -151,3 +151,4 @@ def test_episode_config_keeps_float_values():
     rec = EpisodeRecord(**base, config={"memory": False, "max_hypotheses": 3, "llm_model": "m"})
     assert [type(v) for v in rec.config.values()] == [bool, int, str]
     assert rec.remediations_applied == 0
+    assert rec.alert_summary is None  # records from before 0.5 still load

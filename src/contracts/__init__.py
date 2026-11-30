@@ -37,7 +37,7 @@ from contracts.models import (
 # 0.2: REMEDIATION_ACTIONS names in contracts.catalog;
 # 0.3: FaultSpec.expected_params; EpisodeRecord.approval_wait_s, agent_outcome (PR #13);
 # 0.4: Budget.tokens_in / tokens_out (PR #19);
-# 0.5: EpisodeRecord.remediations_applied, float values in EpisodeRecord.config (PR #22)
+# 0.5: EpisodeRecord.remediations_applied + alert_summary, float values in EpisodeRecord.config (PR #22)
 CONTRACT_VERSION = "0.5"
 
 __all__ = [
