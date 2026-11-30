@@ -16,7 +16,7 @@ from approval.messages import APPROVE_ACTION, REJECT_ACTION
 from approval.slack_client import SlackApiError
 from approval.web import SLACK_INTERACTIONS_PATH
 from contracts import Hypothesis
-from diagnoser.fakes import FakeExecutorClient, ScriptedReasoner
+from diagnoser.fakes import EVIDENCE_ARGV, FakeExecutorClient, ScriptedReasoner
 from diagnoser.ports import DiagnoserDeps, FixProposal
 from diagnoser.service import create_service
 from memory.store import InMemoryIncidentMemory
@@ -40,7 +40,7 @@ def hyp(statement, status="open", hid="h1"):
 def one_fix_reasoner() -> ScriptedReasoner:
     return ScriptedReasoner(
         plans=[[hyp("postgres is down")]],
-        commands=[None],
+        commands=[EVIDENCE_ARGV],  # cause evidence, needed before a confirm
         assessments=[[hyp("postgres is down", "confirmed")]],
         proposals=[FixProposal("restart_service", {"service": "db"}, "db container exited")],
     )
@@ -199,7 +199,7 @@ def test_second_approval_is_posted_when_the_first_fix_fails_its_health_check():
     approval nobody was asked for."""
     reasoner = ScriptedReasoner(
         plans=[[hyp("postgres is down")], [hyp("db password changed")]],
-        commands=[None],
+        commands=[EVIDENCE_ARGV],  # cause evidence, needed before a confirm
         assessments=[
             [hyp("postgres is down", "confirmed")],
             [hyp("postgres is down", "refuted"), hyp("db password changed", "confirmed", "h2")],

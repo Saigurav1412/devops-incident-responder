@@ -1,0 +1,15 @@
+# Local dev model for the diagnoser: gemma4:e4b with a 16K context window (agreed with Om on #20).
+#
+# WHY: Ollama's default context window is 4K tokens. Our prompt alone is ~3.3K, so a thinking model
+#      ran out of room and was cut off before it answered (measured 2026-11-27 on the real assess
+#      prompt: 4K -> no answer at 3,351 in + 742 out; 16K -> correct answer with 912 out, 83 s).
+#      An alias, not OLLAMA_CONTEXT_LENGTH: the server default stays untouched, and the model name
+#      in LLM_MODEL (and so in every eval run id) records the context size.
+# HOW: same weights as gemma4:e4b, nothing is downloaded again:
+#        ollama pull gemma4:e4b
+#        ollama create gemma4-16k -f deploy/ollama/gemma4-16k.Modelfile
+#        ollama show gemma4-16k --parameters     # should list num_ctx 16384
+#      then in .env: LLM_BASE_URL=http://127.0.0.1:11434/v1 and LLM_MODEL=gemma4-16k
+# Docs: https://github.com/ollama/ollama/blob/main/docs/modelfile.md
+FROM gemma4:e4b
+PARAMETER num_ctx 16384

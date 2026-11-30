@@ -40,6 +40,7 @@ src/
   config/       typed env config, `from config import get_settings` (both)
 target/         docker-compose stack the agent repairs (Om)
 evals/          faults/, harness.py, adversarial/, results/<date>/ (Om)
+deploy/         cloudrun/ (Sai), vm/ (Om), ollama/ (local dev model, both)
 deploy/         cloudrun/ (Sai), vm/ and sandbox/ (Om; sandbox/ = the diagnostics container)
 tests/
 docs/           INTERFACES, PHASES, DECISIONS, HANDOFF

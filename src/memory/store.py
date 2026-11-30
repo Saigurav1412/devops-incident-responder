@@ -16,6 +16,7 @@ The two rules from INTERFACES §3 are enforced HERE, in code, so every implement
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Protocol
 
 from contracts import IncidentRecord
@@ -35,17 +36,69 @@ class IncidentMemory(Protocol):
 
 _WORD = re.compile(r"[a-z0-9]+")
 
+# `symptoms` format (INTERFACES §3: "normalized alert + key observations, written by code"):
+#     <service> <alert summary>
+#     evidence: <token> <token> ...        (optional; tokens from diagnoser/evidence.py)
+# One string, so IncidentRecord (a shared contract) doesn't change. The evidence line is built
+# by code from fixed formats, never by the LLM.
+EVIDENCE_PREFIX = "\nevidence: "
+
+
+def compose_symptoms(text: str, evidence: Iterable[str] = ()) -> str:
+    """The `symptoms` string for a record or a query: the alert text, plus evidence if any."""
+    tokens = sorted(set(evidence))
+    # The alert text is one line (newlines become spaces), so a summary can't fake the line.
+    text = " ".join(text.split())
+    return f"{text}{EVIDENCE_PREFIX}{' '.join(tokens)}" if tokens else text
+
+
+def split_symptoms(symptoms: str) -> tuple[str, frozenset[str]]:
+    """(alert text, evidence tokens) of a `symptoms` string; no evidence line = no tokens."""
+    text, sep, tokens = symptoms.rpartition(EVIDENCE_PREFIX)
+    if not sep:
+        return symptoms, frozenset()
+    return text, frozenset(tokens.split())
+
 
 def _words(text: str) -> set[str]:
     """Lower-cased word set; the crude stand-in for an embedding in the local store."""
     return set(_WORD.findall(text.lower()))
 
 
-class InMemoryIncidentMemory:
-    """List-backed memory. Similarity = word overlap (Jaccard), not embeddings.
+def _jaccard(a: set[str] | frozenset[str], b: set[str] | frozenset[str]) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
 
-    Good enough to exercise the recall path in tests. It is NOT what the eval will measure;
-    the Firestore store with real embeddings replaces it before any memory-ablation run.
+
+# Evidence tokens that describe the ALERT (diagnoser/evidence.py ALERT_TOKEN_PREFIXES); all
+# others describe container STATES. Kept as a plain constant here so memory doesn't import the
+# diagnoser; a test checks the two agree.
+ALERT_TOKEN_PREFIXES = ("http:", "failing:")
+
+
+def _failing(tokens: frozenset[str]) -> frozenset[str]:
+    return frozenset(t for t in tokens if t.startswith("failing:"))
+
+
+def _kinds(tokens: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
+    alert = frozenset(t for t in tokens if t.startswith(ALERT_TOKEN_PREFIXES))
+    return tokens - alert, alert
+
+
+class InMemoryIncidentMemory:
+    """List-backed memory. Similarity = overlap (Jaccard), not embeddings.
+
+    Ranking (DECISIONS "Memory recall key"):
+      * a query WITHOUT evidence (the first recall, before any diagnostic): alert-word overlap;
+      * a query WITH state tokens (the second recall, after the first container listing): only
+        records whose container states AND alert tokens (when the query has any) overlap the
+        query's, and that name one of the query's failing dependencies (if it names any), count;
+        they rank by state overlap, then alert-token overlap, then words. WHY: on PR #25's faults several
+        different faults have byte-identical alerts, so the words can't tell them apart, while
+        the container states can (tests/test_memory_recall.py, real captured data). And a
+        past incident whose containers looked different is a look-alike, not a repeat:
+        recalling it hands the model the tempting wrong fix, so it isn't recalled.
+    This is the store the memory ablation runs on while Firestore (embeddings) is on hold with
+    GCP; the Firestore store must rank the same way (evidence first) to keep results comparable.
     """
 
     def __init__(self) -> None:
@@ -59,16 +112,41 @@ class InMemoryIncidentMemory:
         self._records.append(record)
 
     def find_similar(self, symptoms: str, k: int = 3) -> list[IncidentRecord]:
-        query = _words(symptoms)
-        if not query:
+        query_text, query_evidence = split_symptoms(symptoms)
+        query = _words(query_text)
+        if not query and not query_evidence:
             return []
-        scored: list[tuple[float, IncidentRecord]] = []
+        query_state, query_alert = _kinds(query_evidence)
+        scored: list[tuple[tuple[float, ...], IncidentRecord]] = []
         for record in self._records:
-            words = _words(record.symptoms)
-            overlap = len(query & words) / len(query | words)
-            if overlap > 0:
-                scored.append((overlap, record))
-        # Highest overlap first; ties keep insertion order (sorted is stable).
+            text, evidence = split_symptoms(record.symptoms)
+            state, alert = _kinds(evidence)
+            words = _jaccard(query, _words(text))
+            if query_state:
+                score: tuple[float, ...] = (
+                    _jaccard(query_state, state),
+                    _jaccard(query_alert, alert),
+                    words,
+                )
+                failing, record_failing = _failing(query_alert), _failing(alert)
+                if (
+                    score[0] == 0
+                    or (query_alert and score[1] == 0)
+                    or (failing and failing.isdisjoint(record_failing))
+                ):
+                    # Different container states, a different kind of alert (e.g. no HTTP
+                    # response at all vs a 502), or the query names a failing dependency the
+                    # record doesn't (cache vs db, both "all up + 503": found in #29's
+                    # within-repeat measurement):
+                    # a look-alike, not a repeat.
+                    continue
+            elif query_alert:
+                score = (_jaccard(query_alert, alert), words)
+            else:
+                score = (words,)
+            if any(score):
+                scored.append((score, record))
+        # Highest score first; ties keep insertion order (sorted is stable).
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [record for _, record in scored[:k]]
 
