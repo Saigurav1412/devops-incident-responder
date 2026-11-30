@@ -63,7 +63,11 @@ uv run pytest                # tests (no network, GCP, Slack or LLM needed)
 uv run ruff check .          # lint (CI fails on any finding)
 uv run ruff format .         # auto-format Python (CI runs --check; markdown is excluded)
 uv add <pkg>                 # add a dependency; commit pyproject.toml AND uv.lock together
-uv run python -m evals.harness --faults all --runs 3   # eval (not built yet)
+# eval (needs the target stack up and a local executor: docs/walkthroughs/phase2-harness.md, phase3-llm-agent.md)
+uv run python -m evals.harness --agent scripted --faults all --runs 3            # baseline, no LLM
+uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs 3  # real pipeline, scripted reasoner
+uv run python -m evals.harness --agent diagnoser --faults all --runs 3 --timeout-s 1800 \
+    --price-in <USD/1M in> --price-out <USD/1M out>                              # LLM from .env (LLM_MODEL, LLM_BASE_URL)
 ```
 
 Imports: each folder under `src/` is a top-level package, so code imports `from contracts import ...`,
