@@ -36,6 +36,12 @@ Fixes the executor accepts (each needs human approval):
 Only use commands, container names, services, files and values that this policy allows. Diagnostics
 take CONTAINER names; fixes take compose SERVICE names.
 
+How to read the policy's notation (it is notation, never part of a command):
+- `a|b` means ONE of a or b: `nginx -t|-T` allows ["nginx", "-t"] or ["nginx", "-T"].
+- `[x]` means x is optional; `x...` means x may repeat.
+- `N<= 1000` means a number up to 1000; `15m|2h<= 24h` means a duration such as 15m or 2h, up to 24h.
+Never put `|`, `[`, `]`, `...` or `<=` into an argv element: the executor rejects those characters.
+
 # Answer format
 
 Reply with exactly one JSON object that matches the schema you are given. No prose before or after it,

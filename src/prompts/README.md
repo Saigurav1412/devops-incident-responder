@@ -26,3 +26,6 @@ History:
   wrong service twice: the planner spreads hypotheses over the component chain, the commander starts
   with `docker ps -a`, the assessor never confirms from the health curl alone (also enforced in code:
   `nodes.has_cause_evidence`). common and proposer are unchanged copies.
+  2026-11-30, still v2 (unreleased): common explains the policy notation (`a|b`, `[x]`, `N<= …`):
+  in a live run gemma4-16k sent `["docker", "exec", "ir-target-proxy-1", "nginx", "-t|-T"]`, copied
+  from the policy line, and lost a ~4-minute step to the `argv.charset` rejection.
