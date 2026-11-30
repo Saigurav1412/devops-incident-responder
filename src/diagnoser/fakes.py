@@ -37,6 +37,13 @@ ExecutorResult = CommandResult | RejectionInfo | FailureInfo
 # The field default, not Settings(): Settings() would read a developer's real .env.
 DEFAULT_HEALTH_URL: str = Settings.model_fields["health_url"].default
 
+# A diagnostic every FakeExecutorClient answers as completed (like its health curl), for tests
+# that need "some cause evidence" before the graph may confirm a hypothesis
+# (nodes.has_cause_evidence) but aren't about diagnosis themselves.
+EVIDENCE_ARGV = ["docker", "ps", "-a"]
+_EVIDENCE = CommandResult(
+    exit_code=0, stdout="ir-target-db-1   Exited (0)", stderr="", truncated=False, duration_ms=2
+)
 _HEALTHY = CommandResult(
     exit_code=0, stdout='{"status":"ok"}', stderr="", truncated=False, duration_ms=4
 )
@@ -132,6 +139,7 @@ class FakeExecutorClient:
     ) -> None:
         self.health_argv = tuple(health_check_argv(health_url))
         scripted = dict(diagnose_results or {})
+        scripted.setdefault(tuple(EVIDENCE_ARGV), _EVIDENCE)
         scripted.setdefault(self.health_argv, [_HEALTHY if ok else _UNHEALTHY for ok in health])
         # Every entry becomes a _Script, so single results and sequences behave the same way.
         self._diagnose_scripts = {

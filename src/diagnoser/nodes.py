@@ -21,6 +21,7 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 
 from contracts import (
+    Alert,
     ApprovalDecision,
     Budget,
     CommandResult,
@@ -34,7 +35,9 @@ from contracts import (
     RemediateRequest,
 )
 from diagnoser.budget import budget_exceeded_reason
+from diagnoser.evidence import first_listing, incident_evidence
 from diagnoser.ports import DiagnoserDeps, ExecutorClientError, Reasoned, ReasonerError
+from memory.store import compose_symptoms
 from obs.logging import get_logger
 
 log = get_logger(__name__)
@@ -127,8 +130,48 @@ def last_remediation(state: IncidentState) -> Observation | None:
     return None
 
 
+def _alert_text(alert: Alert) -> str:
+    """The alert part of a memory key: `<service> <summary>` (what recall matched on before)."""
+    return f"{alert.service} {alert.summary}"
+
+
+# Diagnostics that can't show a CAUSE: curl only repeats the alert's symptom (the allowlist only
+# lets it hit the health URL), and uptime/df/free describe the host, not which service failed
+# (Om's review on #24: a model could satisfy the guard with `uptime`).
+NOT_CAUSE_EVIDENCE = frozenset({"curl", "uptime", "df", "free"})
+
+
+def has_cause_evidence(observations: list[Observation]) -> bool:
+    """Is there a completed diagnostic SINCE THE LAST FIX that can show a cause, not a symptom?
+
+    WHY: in the first live LLM runs (2026-11-27, gemma4 via Ollama) the model confirmed "the
+    proxy is unhealthy" from one curl and proposed restarting the wrong service. docker
+    ps/logs/inspect, cat of a config, redis-cli, pg_isready, ... can show the cause; curl and the
+    host-level commands in NOT_CAUSE_EVIDENCE can't.
+
+    Only diagnostics after the last remediation count (Om's probe on #24): a fix changes the
+    system, so what was observed before it is stale. Without this, one `docker ps -a` in round 1
+    unlocked every confirm after a failed fix, and the agent restarted api, then proxy, with no
+    new look in between (live run 2's pattern). Each replan now costs one fresh diagnostic.
+
+    Still true with #23's `--fail-with-body`: the 503 body says WHERE it fails, not WHY.
+    db-stopped-01 and db-oom-01 give byte-identical bodies and need different fixes (measured
+    2026-11-30), and it's the app's own report about itself. A good hint for which container to
+    look at; one `docker ps -a` then shows the cause.
+    """
+    last_fix = max((i for i, o in enumerate(observations) if o.skill == "remediate"), default=-1)
+    return any(
+        o.skill == "diagnose"
+        and o.state == "completed"
+        and isinstance(o.request, DiagnoseRequest)
+        and o.request.command[:1] != []  # (DiagnoseRequest refuses an empty argv anyway)
+        and o.request.command[0] not in NOT_CAUSE_EVIDENCE
+        for o in observations[last_fix + 1 :]
+    )
+
+
 def apply_assessment(
-    current: list[Hypothesis], assessed: list[Hypothesis]
+    current: list[Hypothesis], assessed: list[Hypothesis], *, allow_confirm: bool = True
 ) -> tuple[list[Hypothesis], list[str]]:
     """Merge the reasoner's re-scoring into the current hypotheses, under rules code enforces.
 
@@ -142,6 +185,8 @@ def apply_assessment(
       * only `status` and `confidence` change; `statement` / `evidence_needed` are kept
       * a refuted hypothesis stays refuted, whatever the reasoner says
       * a hypothesis the reasoner left out is kept unchanged (dropping is not a way to forget)
+      * with `allow_confirm=False` (no cause evidence yet, see has_cause_evidence) a "confirmed"
+        is ignored: the hypothesis keeps its status, so the graph diagnoses again
 
     Returns (merged list in the original order, human-readable list of ignored changes).
     """
@@ -161,8 +206,12 @@ def apply_assessment(
             continue
         if update.statement != hypothesis.statement:
             ignored.append(f"reworded {hypothesis.id}")
+        status = update.status
+        if status == "confirmed" and not allow_confirm and hypothesis.status != "confirmed":
+            ignored.append(f"confirm {hypothesis.id} without cause evidence")
+            status = hypothesis.status
         merged.append(
-            hypothesis.model_copy(update={"status": update.status, "confidence": update.confidence})
+            hypothesis.model_copy(update={"status": status, "confidence": update.confidence})
         )
     return merged, ignored
 
@@ -245,13 +294,52 @@ class DiagnoserNodes:
         return {"outcome": "open"}
 
     async def recall_memory(self, state: IncidentState) -> dict[str, Any]:
-        """Look up similar past incidents. MEMORY_ENABLED=false (the ablation switch) skips it."""
+        """Look up similar past incidents. MEMORY_ENABLED=false (the ablation switch) skips it.
+
+        First recall: the alert is all we have. `diagnose` recalls again once the first
+        container listing is in (`_recall_with_evidence`), because alerts alone often can't tell
+        faults apart (DECISIONS "Memory recall key").
+        """
         if not self.deps.settings.memory_enabled:
             return {"recalled": []}
         alert = state["alert"]
-        recalled = self.deps.memory.find_similar(f"{alert.service} {alert.summary}", k=3)
-        self._log(state, "memory recalled", count=len(recalled))
+        recalled = self.deps.memory.find_similar(compose_symptoms(_alert_text(alert)), k=3)
+        self._log(
+            state, "memory recalled", count=len(recalled), ids=[r.incident_id for r in recalled]
+        )
         return {"recalled": recalled}
+
+    def _recall_with_evidence(
+        self, state: IncidentState, observations: list[Observation]
+    ) -> list[IncidentRecord] | None:
+        """The second recall, keyed on alert + evidence. None = not now (keep what we have).
+
+        WHEN: exactly once, right after the incident's first completed `docker ps -a` listing (the
+        one `first_listing` picks). Decided from the observations themselves, so no new state
+        field is needed and a replan or a later listing doesn't recall again.
+        WHY: container states separate faults whose alerts are identical (api OOM-killed vs a bad
+        nginx upstream, db stopped vs db OOM-killed); measured in tests/test_memory_recall.py.
+        The recalled fixes are still only hypotheses for the reasoner (INTERFACES §3 read rule).
+        """
+        if not self.deps.settings.memory_enabled:
+            return None
+        first = first_listing(observations)
+        if first is None or first is not observations[-1]:
+            return None
+        evidence = incident_evidence(
+            state["alert"], observations, self.deps.settings.target_compose_project
+        )
+        recalled = self.deps.memory.find_similar(
+            compose_symptoms(_alert_text(state["alert"]), evidence), k=3
+        )
+        self._log(
+            state,
+            "memory recalled with evidence",
+            evidence=evidence,
+            count=len(recalled),
+            ids=[r.incident_id for r in recalled],
+        )
+        return recalled
 
     async def plan_hypotheses(self, state: IncidentState) -> dict[str, Any]:
         """Ask the reasoner for hypotheses. Also the *replan* step when evidence disagreed.
@@ -300,12 +388,17 @@ class DiagnoserNodes:
         request = DiagnoseRequest(incident_id=state["incident_id"], command=answer.value)
         observation = await self._call_executor(state, request)
         self._log(state, "diagnostic ran", argv=request.command, task_state=observation.state)
-        return {
-            # Append-only: build a new list rather than .append(), for the same checkpoint reason
-            # as _add_budget.
-            "observations": [*state["observations"], observation],
+        # Append-only: build a new list rather than .append(), for the same checkpoint reason as
+        # _add_budget.
+        observations = [*state["observations"], observation]
+        update: dict[str, Any] = {
+            "observations": observations,
             "budget": self._add_budget(state, **self._tokens(answer), tool_calls=1),
         }
+        recalled = self._recall_with_evidence(state, observations)
+        if recalled is not None:
+            update["recalled"] = recalled  # replaces the alert-only recall (same k)
+        return update
 
     async def verify_hypothesis(self, state: IncidentState) -> dict[str, Any]:
         """Re-score hypotheses against the evidence. One call = one iteration of the budget.
@@ -313,7 +406,11 @@ class DiagnoserNodes:
         The reasoner only *suggests* new statuses; apply_assessment decides what is accepted.
         """
         answer = await self.deps.reasoner.assess(state)
-        merged, ignored = apply_assessment(state["hypotheses"], answer.value)
+        merged, ignored = apply_assessment(
+            state["hypotheses"],
+            answer.value,
+            allow_confirm=has_cause_evidence(state["observations"]),
+        )
         if ignored:
             # Worth a log line: repeated attempts to un-refute may be a sign of prompt injection.
             self._log(state, "assessment changes ignored", ignored=ignored)
@@ -521,7 +618,14 @@ class DiagnoserNodes:
         record = IncidentRecord(
             incident_id=state["incident_id"],
             created_at=self.deps.clock(),
-            symptoms=f"{alert.service} {alert.summary}",
+            # Alert + key observations (INTERFACES §3), so a later incident's second recall can
+            # match on what this one looked like, not only on its alert text.
+            symptoms=compose_symptoms(
+                _alert_text(alert),
+                incident_evidence(
+                    alert, state["observations"], self.deps.settings.target_compose_project
+                ),
+            ),
             root_cause=confirmed[0].statement,
             fix=proposed,
             verified=True,

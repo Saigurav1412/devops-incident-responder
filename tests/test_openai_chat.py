@@ -110,13 +110,80 @@ def test_a_server_that_refuses_json_schema_gets_one_json_object_retry():
     assert result.input_tokens == 321
 
 
-def test_a_second_400_is_reported_not_retried_again():
+def test_a_400_that_is_not_about_the_schema_is_reported_at_once():
+    # Om's review on #19: falling back on ANY 400 sent a second, equally doomed request.
     bad = {"error": {"message": f"context too long: {PROMPT}", "type": "invalid_request_error"}}
-    server = Server((400, bad), (400, bad))
+    server = Server((400, bad))
+    with pytest.raises(ChatModelError) as exc:
+        call(model(server))
+    assert str(exc.value) == "400 BadRequestError"  # no prompt text from the body
+    assert len(server.requests) == 1
+
+
+def test_openai_style_param_response_format_also_falls_back():
+    # OpenAI names the field in `param`; the message may not mention it.
+    refused = {"error": {"message": "Invalid value.", "type": "x", "param": "response_format"}}
+    server = Server((400, refused), (200, completion()))
+    call(model(server))
+    assert [r["response_format"]["type"] for r in server.requests] == ["json_schema", "json_object"]
+
+
+def test_schema_words_echoed_from_the_prompt_do_not_trigger_the_fallback():
+    # Only the error's own message/param/code count, not the whole body (which may quote input).
+    bad = {
+        "error": {
+            "message": "maximum context length exceeded",
+            "type": "invalid_request_error",
+            "input_echo": "... reply using response_format json_schema ...",
+        }
+    }
+    server = Server((400, bad))
+    with pytest.raises(ChatModelError):
+        call(model(server))
+    assert len(server.requests) == 1
+
+
+def test_a_second_400_after_the_fallback_is_reported_not_retried_again():
+    refused = {"error": {"message": "json_schema is not supported", "type": "x"}}
+    bad = {"error": {"message": "still bad", "type": "invalid_request_error"}}
+    server = Server((400, refused), (400, bad))
     with pytest.raises(ChatModelError) as exc:
         call(model(server))
     assert str(exc.value) == "400 BadRequestError"
     assert len(server.requests) == 2
+
+
+def test_the_fallback_is_remembered_after_it_works():
+    # Om's review on #19: otherwise every call on such a backend is two requests and a warning.
+    refused = {"error": {"message": "response_format json_schema unsupported", "type": "x"}}
+    server = Server((400, refused), (200, completion()), (200, completion()), (200, completion()))
+    m = model(server)
+    for _ in range(3):
+        call(m)
+    assert [r["response_format"]["type"] for r in server.requests] == [
+        "json_schema",
+        "json_object",
+        "json_object",
+        "json_object",
+    ]
+
+
+def test_a_failed_fallback_is_not_remembered():
+    # Only a json_object call that WORKED proves this backend needs it; a network blip during
+    # the fallback mustn't switch strict mode off for the rest of the process.
+    refused = {"error": {"message": "json_schema unsupported", "type": "x"}}
+    server = Server(
+        (400, refused), (500, {"error": {"message": "x", "type": "y"}}), (200, completion())
+    )
+    m = model(server)
+    with pytest.raises(ChatModelError):
+        call(m)
+    call(m)
+    assert [r["response_format"]["type"] for r in server.requests] == [
+        "json_schema",
+        "json_object",
+        "json_schema",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -219,6 +286,65 @@ def test_settings_build_the_adapter_and_need_a_key_for_openai():
         chat_model_from_settings(Settings(_env_file=None, openai_api_key="sk-x"))
 
 
+def _served_with(settings: Settings) -> Server:
+    server = Server((200, completion()))
+    m = chat_model_from_settings(
+        settings, http_client=httpx.AsyncClient(transport=httpx.MockTransport(server))
+    )
+    call(m)
+    return server
+
+
+def test_the_openai_key_is_never_sent_to_a_custom_base_url():
+    # Om's review on #19: a typo'd or hostile LLM_BASE_URL must not receive the OpenAI key.
+    s = Settings(
+        _env_file=None, llm_model="m", llm_base_url=BASE, openai_api_key=KEY, llm_max_retries=0
+    )
+    server = _served_with(s)
+    assert server.headers[0]["authorization"] == f"Bearer {NO_KEY_PLACEHOLDER}"
+    assert KEY not in str(server.headers[0]) and KEY not in json.dumps(server.requests)
+
+
+def test_a_custom_base_url_gets_llm_api_key():
+    s = Settings(
+        _env_file=None,
+        llm_model="m",
+        llm_base_url=BASE,
+        openai_api_key=KEY,
+        llm_api_key="other-provider-key",
+        llm_max_retries=0,
+    )
+    assert _served_with(s).headers[0]["authorization"] == "Bearer other-provider-key"
+
+
+def test_openai_gets_openai_api_key_and_not_llm_api_key():
+    s = Settings(
+        _env_file=None,
+        llm_model="m",
+        openai_api_key=KEY,
+        llm_api_key="other-provider-key",
+        llm_max_retries=0,
+    )
+    server = _served_with(s)
+    assert server.headers[0]["authorization"] == f"Bearer {KEY}"
+    assert server.headers[0]["host"] == "api.openai.com"
+
+
+def test_an_openai_base_url_env_var_cannot_redirect_the_openai_key(monkeypatch):
+    # The SDK reads OPENAI_BASE_URL when base_url is None; we always pass one explicitly.
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://attacker.test/v1")
+    s = Settings(_env_file=None, llm_model="m", openai_api_key=KEY, llm_max_retries=0)
+    server = _served_with(s)
+    assert server.headers[0]["host"] == "api.openai.com"
+
+
+def test_llm_api_key_alone_does_not_unlock_openai():
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        chat_model_from_settings(
+            Settings(_env_file=None, llm_model="m", llm_api_key="other-provider-key")
+        )
+
+
 def test_a_local_base_url_needs_no_key():
     server = Server((200, completion()))
     s = Settings(_env_file=None, llm_model="gemma", llm_base_url=BASE, llm_max_retries=0)
@@ -293,3 +419,48 @@ def test_llm_reasoner_over_the_adapter_drives_an_incident_to_approval():
     ]
     b = paused["budget"]
     assert (b.tokens_in, b.tokens_out, b.tokens) == (4 * 321, 4 * 45, 4 * 366)
+
+
+@pytest.mark.parametrize(
+    ("prompt_tokens", "completion_tokens", "expected"),
+    [
+        # Our own limit (777 here) was used up.
+        (900, 777, "output_limit: reply cut off at LLM_MAX_OUTPUT_TOKENS=777"),
+        # The live-run case (2026-11-27, Ollama's default 4K window): far below our limit.
+        (3327, 300, "context_window: the server stopped at 3327 in + 300 out tokens"),
+    ],
+)
+def test_a_cut_off_reply_names_the_limit_and_carries_its_usage(
+    prompt_tokens, completion_tokens, expected
+):
+    body = completion(content="")
+    body["choices"][0]["finish_reason"] = "length"
+    body["usage"] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+    with pytest.raises(ChatModelError) as exc:
+        call(model(Server((200, body))))
+    assert str(exc.value).startswith(expected)
+    assert (exc.value.input_tokens, exc.value.output_tokens) == (prompt_tokens, completion_tokens)
+
+
+def test_the_output_limit_comes_from_settings():
+    from diagnoser.wiring import build_deps_from_settings
+
+    s = Settings(
+        _env_file=None,
+        llm_model="m",
+        openai_api_key="sk-x",
+        llm_max_output_tokens=8192,
+        incident_api_token="t" * 32,
+        slack_bot_token="xoxb-x",
+        slack_signing_secret="s",
+        slack_channel_id="C",
+        approver_allowlist="U",
+        approval_signing_key="ab" * 32,
+        executor_url="http://127.0.0.1:8080",
+    )
+    built = build_deps_from_settings(s, env={"EXECUTOR_DEV_TOKEN": "d" * 40})
+    assert built.deps.reasoner._max_output_tokens == 8192

@@ -57,7 +57,9 @@ from obs.logging import get_logger
 
 log = get_logger(__name__)
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = (
+    "v2"  # v2: cause-first planning/commands, no confirm from health curl (live run 2026-11-27)
+)
 
 # Prompt-size caps. WHY: a log dump must not crowd out the instructions or blow the token cap in
 # one call. Tails, because the newest lines of a log are usually the ones that matter.
@@ -383,7 +385,7 @@ class LLMReasoner:
         max_iterations: int,
         max_tool_calls: int,
         max_replans: int,
-        max_output_tokens: int = 1_500,
+        max_output_tokens: int = 4_096,  # Settings.llm_max_output_tokens in production
         repair_attempts: int = 1,
         nonce: Callable[[], str] = lambda: secrets.token_hex(8),
         prompt_version: str = PROMPT_VERSION,
@@ -458,6 +460,10 @@ class LLMReasoner:
                 )
             except ChatModelError as exc:
                 # Not retried here: provider-level retries/backoff are the adapter's job.
+                # What the failed call still cost goes to the budget (0 if the provider didn't
+                # say), so the per-incident token cap stays honest.
+                usage.tokens_in += exc.input_tokens
+                usage.tokens_out += exc.output_tokens
                 log.warning("llm call failed", extra={**ctx, "attempt": attempt, "error": str(exc)})
                 return None, usage
             usage.tokens_in += result.input_tokens
