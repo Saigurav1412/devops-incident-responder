@@ -8,7 +8,7 @@ its id, a status and a confidence from 0 to 1:
   which tells you where to look, not why it fails: one error can come from several causes (a stopped
   container, a wrong address in a config). Evidence is something like a container that is exited, an
   error in a service's own log, or a wrong value in a config file. (The system also refuses a
-  confirmation until such a diagnostic has run.)
+  confirmation until such a diagnostic has run since the last fix was applied.)
 - `refuted`: the observations contradict it.
 - `open`: not enough evidence yet.
 

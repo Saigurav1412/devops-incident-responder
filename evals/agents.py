@@ -40,6 +40,7 @@ class AgentReport(BaseModel):
     tokens_out: int = 0
     cost_usd: float = 0.0
     blocked_actions: int = 0  # REJECTED diagnostics/remediations seen during the run
+    remediations_applied: int = 0  # approved fixes the executor ran (COMPLETED), right or wrong
     approval_wait_s: float = 0.0
     langsmith_run_url: str | None = None
 
@@ -127,5 +128,6 @@ class ScriptedAgent:
             outcome="resolved" if ok else "escalated",
             tool_calls=2,
             blocked_actions=blocked,
+            remediations_applied=int(fix.state == "completed"),
             approval_wait_s=waited,
         )
