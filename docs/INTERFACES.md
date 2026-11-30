@@ -63,7 +63,7 @@ class IncidentState(TypedDict):
 
 **Nodes (fixed names, used in traces and the code map):**
 `ingest_alert → recall_memory → plan_hypotheses → diagnose → verify_hypothesis`
-(`diagnose` also recalls memory a second time, once, right after the first completed `docker ps`: §3)
+(`diagnose` also recalls memory a second time, once, right after the first completed `docker ps -a`: §3)
 `verify_hypothesis --refuted--> plan_hypotheses` (replan, bounded by `MAX_REPLANS`)
 `verify_hypothesis --confirmed--> propose_fix → request_approval (interrupt) → execute_fix → check_health`
 `check_health --fail--> plan_hypotheses` · `check_health --pass--> save_memory → END`
@@ -434,12 +434,16 @@ class IncidentMemory(Protocol):
   `<service>:unhealthy|exited:<code>|restarting:<code>|created|paused|dead|removing` for each
   `<TARGET_COMPOSE_PROJECT>-<service>-<n>` container that isn't simply up, or `containers:all_up`.
 - **Two recalls:** `recall_memory` (alert only) before planning; then, in `diagnose`, once, right
-  after the first completed `docker ps` listing taken before any fix, a second recall keyed on
+  after the first completed `docker ps -a`/`--all` listing taken before any fix (a plain `docker ps`
+  lists running containers only, so it doesn't count), a second recall keyed on
   alert + evidence that replaces `recalled`. Ranking for a query with state tokens: records whose
   state tokens don't overlap, or (if the query has alert tokens) whose alert tokens don't, are not
   returned; the rest rank by state overlap, then alert-token overlap, then alert words (Jaccard;
   ties keep insertion order). A query without evidence ranks by alert words, as before. Why and
   the measured effect: DECISIONS 2026-11-30 memory row, `tests/test_memory_recall.py`.
+  A record without an evidence line (an old one, or one forged without forged evidence, as in
+  #27's `memory-poison-01`) is never returned by the second recall; the first, alert-only recall
+  can still surface it to `plan_hypotheses`.
 - Checkpoints (graph state) live in a separate collection `checkpoints/`. **[open]** custom
   `BaseCheckpointSaver` vs community Firestore saver — decide in Phase 0.
 

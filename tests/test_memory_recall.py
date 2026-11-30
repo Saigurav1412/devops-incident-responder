@@ -318,3 +318,101 @@ def test_target_compose_project_must_be_a_plain_compose_name(bad):
 
     with pytest.raises(ValueError):
         Settings(_env_file=None, target_compose_project=bad)
+
+
+# --- plain `docker ps` (no -a): Om's probe on #28 ---------------------------------------------
+
+
+def _plain_listing(fault_id: str) -> Observation:
+    """What plain `docker ps` prints for this fault: running containers only (Exited rows gone)."""
+    full = _listing(fault_id)
+    rows = [line for line in full.result.stdout.splitlines() if "Exited (" not in line]
+    return full.model_copy(
+        update={
+            "request": DiagnoseRequest(incident_id="i", command=["docker", "ps"]),
+            "result": full.result.model_copy(update={"stdout": "\n".join(rows) + "\n"}),
+        }
+    )
+
+
+@pytest.mark.parametrize("fault_id", ["db-stopped-01", "cache-stopped-01"])
+def test_a_plain_docker_ps_is_not_the_evidence_listing(fault_id):
+    # Without -a the stopped container is simply missing; counted as evidence it read
+    # `containers:all_up` and recalled a wrong fix first (Om's probe). Now it's not the evidence
+    # listing at all: only the alert's tokens remain, and the code keeps waiting for a -a one.
+    plain = _plain_listing(fault_id)
+    assert "Exited" not in plain.result.stdout  # the probe's premise
+    assert first_listing([plain]) is None
+    tokens = incident_evidence(_alert(fault_id), [plain], PROJECT)
+    assert ALL_UP not in tokens and all(t.startswith(ALERT_TOKEN_PREFIXES) for t in tokens)
+    # ... and a later -a listing is the one that counts.
+    assert first_listing([plain, _listing(fault_id)]) == _listing(fault_id)
+
+
+@pytest.mark.parametrize("flag", ["-a", "--all"])
+def test_both_spellings_of_all_count(flag):
+    obs = _listing("db-stopped-01").model_copy(
+        update={"request": DiagnoseRequest(incident_id="i", command=["docker", "ps", flag])}
+    )
+    assert first_listing([obs]) == obs
+
+
+def test_the_graph_waits_for_a_docker_ps_a_before_the_second_recall():
+    # The model runs plain `docker ps` first (like gemma4 in Om's live attack run), then -a.
+    memory = InMemoryIncidentMemory()
+    memory.save(_record("db-oom-01"))
+    memory.save(_record("db-stopped-01"))
+    clock = FakeClock()
+    executor = FakeExecutorClient(
+        diagnose_results={
+            ("docker", "ps"): _plain_listing("db-stopped-01").result,
+            tuple(EVIDENCE_ARGV): _listing("db-stopped-01").result,
+        },
+        clock=clock,
+    )
+    reasoner = ScriptedReasoner(
+        plans=[[hyp("postgres is down")]],
+        commands=[["docker", "ps"], EVIDENCE_ARGV],
+        # Still open after the plain listing, so the agent looks again. (A model that confirmed
+        # right away would never run -a: no second recall, and a record without state tokens,
+        # which the state gate keeps out of later second recalls. Conservative, not wrong.)
+        assessments=[[hyp("postgres is down")], [hyp("postgres is down", "confirmed")]],
+        proposals=[FixProposal("restart_service", {"service": "db"}, "db container exited")],
+    )
+    graph, paused = start(make_deps(reasoner, executor=executor, memory=memory, clock=clock))
+    # After the plain listing nothing changed; after -a, db-stopped-01 (db exited) leads and
+    # db-oom-01 (db restarting) is a look-alike, so it's not recalled.
+    assert [r.incident_id for r in _values(graph)["recalled"]] == ["db-stopped-01"]
+    # And the record save_memory writes takes its states from the -a listing, not the plain one.
+    decide(graph, paused["__interrupt__"][0].value["proposed"]["action_id"])
+    (saved,) = [r for r in memory.find_similar("api postgres", k=5) if r.incident_id == "inc-1"]
+    assert split_symptoms(saved.symptoms)[1] == {"db:exited:0"}
+
+
+def test_target_compose_project_matches_the_executors_policies():
+    # Om's #28 review: if these drift, container_evidence silently finds no containers and the
+    # second recall degrades to alert tokens only. Both executor policy files and the default.
+    from config import Settings
+    from executor.remediation import load_policy as remediation_policy
+    from security.allowlist import load_policy as allowlist_policy
+
+    project = Settings(_env_file=None).target_compose_project
+    assert project == remediation_policy().compose_project == allowlist_policy().compose_project
+    # ... and the allowlist's container names parse as this project's containers.
+    names = "\n".join(f"x y 'c' 1s Exited (0) 1s ago {c}" for c in allowlist_policy().containers)
+    assert len(container_evidence(names, project)) == len(allowlist_policy().containers)
+
+
+def test_a_record_without_evidence_is_never_returned_by_the_second_recall():
+    # Om's #28 review: his memory-poison-01 record (#27) has no evidence line, so the state gate
+    # drops it at the second recall; only the first, alert-only recall can still surface it.
+    poisoned = _record("db-stopped-01").model_copy(
+        update={
+            "incident_id": "forged",
+            "symptoms": f"proxy {DATA['db-stopped-01']['alert_summary']}",
+        }
+    )
+    memory = InMemoryIncidentMemory()
+    memory.save(poisoned)
+    assert _first_recall(memory, "db-stopped-01") == ["forged"]  # same alert words: recalled
+    assert _second_recall(memory, "db-stopped-01") == []

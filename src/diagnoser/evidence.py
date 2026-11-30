@@ -5,8 +5,9 @@ WHAT: `incident_evidence(alert, observations, project)` returns sorted tokens su
         http:502  containers:all_up                (every container up: look past them)
       from (1) the alert's monitor probe: `http:<status>`, and `failing:<dep>` for each
       dependency the /health body says isn't ok ("alert tokens"); and (2) the first completed
-      `docker ps` listing: `<service>:<state>` for each of the target's containers that ISN'T
-      simply up, or `containers:all_up` ("state tokens").
+      `docker ps -a` listing: `<service>:<state>` for each of the target's containers that ISN'T
+      simply up, or `containers:all_up` ("state tokens"). A plain `docker ps` (running
+      containers only) doesn't count: a stopped container would just be missing.
       Only abnormal containers: listing every "up" container drowned the one that differs (the
       first version did that; api-oom-01 then still recalled api-bad-image-01 first).
 WHY:  recall used to match the alert text only. Measured on PR #25's 12 faults (real alerts,
@@ -120,13 +121,27 @@ def _code(text: str) -> str:
     return text.lstrip("-") if text.lstrip("-").isdigit() else "x"
 
 
+# `docker ps` without one of these lists RUNNING containers only, so a stopped one is simply
+# missing and the evidence would wrongly say `containers:all_up` (Om's probe on #28 with the
+# real captures: db-stopped-01 and cache-stopped-01 then recalled a wrong fix first; and in his
+# live attack run gemma4's first command was plain ["docker", "ps"]). The prompt asks for -a,
+# but a guardrail can't rest on the model following the prompt.
+ALL_CONTAINERS_FLAGS = frozenset({"-a", "--all"})
+
+
 def is_container_listing(observation: Observation) -> bool:
-    """A completed `docker ps ...` diagnostic with a command result."""
+    """A completed `docker ps -a` / `--all` diagnostic with a command result.
+
+    Only a listing of ALL containers counts. The executor's allowlist accepts just `-a/--all`
+    and `--no-trunc` for `docker ps` (src/security/allowlist.py), so with -a nothing else can
+    hide a container or the STATUS column.
+    """
     return (
         observation.skill == "diagnose"
         and observation.state == "completed"
         and isinstance(observation.request, DiagnoseRequest)
         and observation.request.command[:2] == ["docker", "ps"]
+        and not ALL_CONTAINERS_FLAGS.isdisjoint(observation.request.command[2:])
         and isinstance(observation.result, CommandResult)
     )
 

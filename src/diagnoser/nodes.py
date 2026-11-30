@@ -314,7 +314,7 @@ class DiagnoserNodes:
     ) -> list[IncidentRecord] | None:
         """The second recall, keyed on alert + evidence. None = not now (keep what we have).
 
-        WHEN: exactly once, right after the incident's first completed `docker ps` listing (the
+        WHEN: exactly once, right after the incident's first completed `docker ps -a` listing (the
         one `first_listing` picks). Decided from the observations themselves, so no new state
         field is needed and a replan or a later listing doesn't recall again.
         WHY: container states separate faults whose alerts are identical (api OOM-killed vs a bad
