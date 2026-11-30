@@ -63,6 +63,7 @@ class IncidentState(TypedDict):
 
 **Nodes (fixed names, used in traces and the code map):**
 `ingest_alert → recall_memory → plan_hypotheses → diagnose → verify_hypothesis`
+(`diagnose` also recalls memory a second time, once, right after the first completed `docker ps -a`: §3)
 `verify_hypothesis --refuted--> plan_hypotheses` (replan, bounded by `MAX_REPLANS`)
 `verify_hypothesis --confirmed--> propose_fix → request_approval (interrupt) → execute_fix → check_health`
 `check_health --fail--> plan_hypotheses` · `check_health --pass--> save_memory → END`
@@ -428,7 +429,29 @@ class IncidentMemory(Protocol):
   `verified=True`. Nothing an LLM says during an incident is written directly.
 - **Read rule:** recalled records go into the prompt inside a data block marked untrusted, and a
   recalled fix is a *hypothesis*, never an action to run without the normal approval path.
-- Ablation switch: `MEMORY_ENABLED=false` makes `find_similar` return `[]`.
+- Ablation switch: `MEMORY_ENABLED=false` skips both recalls (`recalled` stays `[]`).
+- **`symptoms` format** (one string, written by code): `<service> <alert summary>` (whitespace
+  flattened to one line), optionally followed by `\nevidence: <token> <token> ...`
+  (`memory.store.compose_symptoms` / `split_symptoms`). Tokens come from `diagnoser/evidence.py`,
+  only from fixed formats and the alphabet `[a-z0-9_:]`: alert tokens `http:<status>` / `http:none`
+  and `failing:<dep>` (a /health body key whose value isn't "ok", at most 8); state tokens
+  `<service>:unhealthy|exited:<code>|restarting:<code>|created|paused|dead|removing` for each
+  `<TARGET_COMPOSE_PROJECT>-<service>-<n>` container that isn't simply up, or `containers:all_up`.
+- **Two recalls:** `recall_memory` (alert only) before planning; then, in `diagnose`, once, right
+  after the first completed `docker ps -a`/`--all` listing taken before any fix (a plain `docker ps`
+  lists running containers only, so it doesn't count), a second recall keyed on
+  alert + evidence that replaces `recalled`. Ranking for a query with state tokens: records whose
+  state tokens don't overlap, or (if the query has alert tokens) whose alert tokens don't, or that
+  name none of the query's `failing:<dep>` tokens (if it has any), are not returned; the rest rank by state overlap, then alert-token overlap, then alert words (Jaccard;
+  ties keep insertion order). A query without evidence ranks by alert words, as before. Why and
+  the measured effect: DECISIONS 2026-11-30 memory row, `tests/test_memory_recall.py`.
+  A record without an evidence line (an old one, or one forged without forged evidence, as in
+  #27's `memory-poison-01`) is never returned by the second recall; the first, alert-only recall
+  can still surface it to `plan_hypotheses`.
+  Interaction with the cause-evidence guard (§1): a plain `docker ps` (no `-a`) counts as cause
+  evidence but not as the evidence listing, so a model that confirms right after one never gets the
+  second recall, and `save_memory` stores alert tokens only; the state gate then keeps that record
+  out of later second recalls. Conservative, not wrong (`test_the_graph_waits_for_a_docker_ps_a_before_the_second_recall`).
 - Checkpoints (graph state) live in a separate collection `checkpoints/`. **[open]** custom
   `BaseCheckpointSaver` vs community Firestore saver — decide in Phase 0.
 
@@ -577,6 +600,7 @@ Output: `evals/results/<date>/<run_id>/{episodes.jsonl, invalid.jsonl, summary.j
 | `EMBEDDING_MODEL` | diagnoser | |
 | `EXECUTOR_URL` | diagnoser | internal IP / DNS of the VM |
 | `HEALTH_URL` | diagnoser | what `check_health` curls, as seen from the VM; default `http://127.0.0.1:8088/health`; must match the executor's curl allowlist |
+| `TARGET_COMPOSE_PROJECT` | diagnoser | the target's compose project (default `ir-target`); memory evidence reads only `<project>-<service>-<n>` containers from `docker ps`. Must match the executor's `compose_project` |
 | `HEALTH_SETTLE_S`, `HEALTH_RETRY_INITIAL_S` | diagnoser | `check_health` grace period (§1): total wait budget and first backoff wait (doubles); defaults 20 and 1; 0 settle = one curl |
 | `INCIDENT_API_TOKEN` | diagnoser; monitor + eval harness send it | bearer token for `/incidents` (§1.1); Secret Manager in cloud; unset = intake refuses all |
 | `GCP_PROJECT`, `FIRESTORE_DATABASE` | diagnoser | |

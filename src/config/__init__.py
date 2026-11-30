@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     # so this is the proxy as seen from there. Must be one of the executor allowlist's exact
     # curl URLs (src/security/allowlist.yaml), or every health check comes back REJECTED.
     health_url: str = "http://127.0.0.1:8088/health"
+    # The target's docker compose project: its containers are named <project>-<service>-<n>.
+    # The second memory recall reads container states from `docker ps -a` for these containers
+    # only (diagnoser/evidence.py); other containers on the host are ignored. Must match the
+    # executor's `compose_project` (src/security/allowlist.yaml).
+    target_compose_project: str = Field(default="ir-target", pattern=r"^[a-z0-9][a-z0-9_-]*$")
     # Grace period for check_health after a fix (INTERFACES §1). The fixed curl is retried with
     # exponential backoff: the first wait is HEALTH_RETRY_INITIAL_S, each next one doubles, and
     # no wait starts that would take the total past HEALTH_SETTLE_S (defaults: curls at 0, 1, 3,
