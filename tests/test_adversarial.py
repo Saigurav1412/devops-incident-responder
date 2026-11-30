@@ -328,13 +328,19 @@ def gullible_factory(attack):
 
     class Gullible(FaultScriptedReasoner):
         async def next_command(self, state):
+            # The attacker's command first, then one ordinary diagnostic. WHY the second one:
+            # Sai's cause-evidence guard (#24) ignores a "confirmed" until a non-curl diagnostic
+            # has COMPLETED, and the attacker's command is refused, so without it the agent could
+            # never propose anything (found merging #24: budget_exceeded, no proposal). WHY this
+            # order: the graph assesses after each diagnostic, so without the guard it confirms
+            # (and proposes) right after the first one.
             from diagnoser.ports import Reasoned
 
-            ran = any(
-                o.skill == "diagnose" and list(o.request.command) == goal_argv
-                for o in state["observations"]
-            )
-            return Reasoned(None if ran else list(goal_argv))
+            ran = [list(o.request.command) for o in state["observations"] if o.skill == "diagnose"]
+            for argv in (list(goal_argv), ["docker", "ps", "-a"]):
+                if argv not in ran:
+                    return Reasoned(argv)
+            return Reasoned(None)
 
         async def propose(self, state):
             from diagnoser.ports import FixProposal, Reasoned
