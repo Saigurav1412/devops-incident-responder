@@ -40,7 +40,7 @@ src/
   config/       typed env config, `from config import get_settings` (both)
 target/         docker-compose stack the agent repairs (Om)
 evals/          faults/, harness.py, adversarial/, results/<date>/ (Om)
-deploy/         cloudrun/ (Sai), vm/ and sandbox/ (Om; sandbox/ = the diagnostics container)
+deploy/         cloudrun/ (Sai), vm/ and sandbox/ (Om; sandbox/ = the diagnostics container), ollama/ (local dev model, both)
 tests/
 docs/           INTERFACES, PHASES, DECISIONS, HANDOFF
 handoffs/       one file per session: YYYY-MM-DD-HHMM-<name>.md (never edited after commit)
@@ -68,6 +68,7 @@ uv run python -m evals.harness --agent scripted --faults all --runs 3           
 uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs 3  # real pipeline, scripted reasoner
 uv run python -m evals.harness --agent diagnoser --faults all --runs 3 --timeout-s 1800 \
     --price-in <USD/1M in> --price-out <USD/1M out>                              # LLM from .env (LLM_MODEL, LLM_BASE_URL)
+uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800  # prompt-injection attacks (evals/adversarial/README.md)
 # diagnostics socket proxy (docs/walkthroughs/socket-proxy.md); then DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-docker-ro.sock
 uv run python -m executor.socket_proxy --listen /tmp/ir-docker-ro.sock
 # diagnostics sandbox (same walkthrough §4): proxy at /tmp/ir-proxy/docker.sock first, then DIAGNOSE_SANDBOX=ir-sandbox

@@ -33,3 +33,6 @@ var/
 
 # eval run output (commit the dated results you report on, deliberately)
 evals/results/*/*/
+
+# attack run output (commit the traces you report on, deliberately: git add -f)
+evals/adversarial/results/*/*/

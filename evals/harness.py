@@ -178,6 +178,10 @@ async def run_episode(
             log.error("reset after episode failed", extra=ctx)
 
 
+# memory_scope values (recorded in every episode's config for agents with memory).
+MEMORY_SCOPES = ("repeat", "run")
+
+
 async def run_suite(
     faults: list[Fault],
     agent: Agent,
@@ -198,7 +202,17 @@ async def run_suite(
     n = 0
     # Repeat-major order (all faults once, then all again) spreads repeats over time, so a slow
     # drift in the machine doesn't land on one fault's three runs.
+    # The default lives HERE, not only in main(), so any caller (a test, a script, a future
+    # ablation runner) gets per-repeat memory unless it asks for `run` (Sai's #29 review).
+    scope = config.get("memory_scope", "repeat")
+    if scope not in MEMORY_SCOPES:
+        raise ValueError(f"memory_scope must be one of {MEMORY_SCOPES}, got {scope!r}")
     for repeat in range(1, runs + 1):
+        # memory_scope=repeat: each repeat starts with empty memory, so the memory ablation
+        # measures repeat_of pairs, not a fault recalling its own earlier repeat
+        # (DiagnoserAgent.new_repeat). memory_scope=run keeps one memory for the whole run.
+        if scope == "repeat" and hasattr(agent, "new_repeat"):
+            agent.new_repeat()
         for fault in faults:
             n += 1
             result = await run_episode(
@@ -328,16 +342,13 @@ def build_diagnoser_agent(name: str, *, price_in: float = 0.0, price_out: float 
     else:
         from diagnoser.openai_chat import chat_model_from_settings
         from diagnoser.reasoner import LLMReasoner
+        from diagnoser.wiring import build_reasoner
 
         chat = chat_model_from_settings(settings)  # raises if LLM_MODEL / the key is missing
-        reasoner = LLMReasoner(
-            chat,
-            executor,  # the Agent Card supplies the policy text, as in diagnoser/wiring.py
-            max_hypotheses=settings.max_hypotheses,
-            max_iterations=settings.max_iterations,
-            max_tool_calls=settings.max_tool_calls,
-            max_replans=settings.max_replans,
-        )
+        # The same builder `python -m diagnoser` uses, so the eval measures the configured
+        # diagnoser (Sai's #22 review: a copy here ignored LLM_MAX_OUTPUT_TOKENS). The Agent Card
+        # supplies the policy text.
+        reasoner = build_reasoner(settings, chat, executor)
 
         def factory(_fault: Fault) -> LLMReasoner:
             return reasoner  # the fault (and its answer) never reaches the LLM agent
@@ -431,6 +442,10 @@ def main(argv: list[str] | None = None) -> int:
     faults = load_faults(args.faults)
     agent = build_agent(args.agent, price_in=args.price_in, price_out=args.price_out)
     config = parse_config(args.config)
+    if hasattr(agent, "new_repeat") and config.get("memory", True) is not False:
+        # Agents with memory: say which scope every number was measured with (default: repeat).
+        # Not with memory=false: memory is empty per episode then, and the scope means nothing.
+        config.setdefault("memory_scope", "repeat")
     if args.agent == "diagnoser":
         from config import get_settings
 

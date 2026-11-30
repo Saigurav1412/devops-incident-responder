@@ -566,3 +566,15 @@ def test_repeats_merge_even_when_their_durations_differ():
     entries = _entries(render_incident(state(observations=curls), LIMITS, NONCE))
     assert len(entries) == 1
     assert entries[0]["repeated"] == 5 and entries[0]["n"] == 1 and entries[0]["n_last"] == 5
+
+
+def test_a_failed_call_still_charges_what_it_cost():
+    r, _ = reasoner(
+        [ChatModelError("output_limit: reply cut off", input_tokens=900, output_tokens=777)]
+    )
+    answer = run(r.plan(state()))
+    assert answer.value == [] and (answer.tokens_in, answer.tokens_out, answer.tokens) == (
+        900,
+        777,
+        1677,
+    )
