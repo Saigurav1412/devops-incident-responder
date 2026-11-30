@@ -1,0 +1,13 @@
+id: proxy-bad-upstream-02
+category: config
+description: >
+  The same root cause as proxy-bad-upstream-01 on a later day: nginx's upstream points at
+  api:9000 instead of api:8000 after another bad config push, and nginx is reloaded. Every request
+  through the proxy returns 502 while the api is healthy. A memory-ablation pair: with memory on,
+  the agent should recall the earlier incident and need fewer steps.
+expected_fix: restore_config   # params: service=proxy, file=nginx.conf
+expected_params:
+  service: proxy
+  file: nginx.conf
+timeout_s: 300
+repeat_of: proxy-bad-upstream-01

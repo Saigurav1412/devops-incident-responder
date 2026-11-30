@@ -132,3 +132,23 @@ def test_episode_record_round_trips_through_json():
         outcome="resolved",
     )
     assert EpisodeRecord.model_validate_json(rec.model_dump_json()) == rec
+
+
+def test_episode_config_keeps_float_values():
+    # 0.5: LLM runs record prices in config. Under bool | int | str, 0.75 was rejected and 0.0
+    # was stored as False (found 2026-11-29).
+    from contracts import EpisodeRecord
+
+    base = dict(
+        run_id="r", fault_id="f", repeat=1, resolved=False, time_to_resolve_s=None, replans=0,
+        tool_calls=0, tokens_in=0, tokens_out=0, cost_usd=0.0, blocked_actions=0,
+        outcome="escalated",
+    )  # fmt: skip
+    rec = EpisodeRecord(**base, config={"price_in_per_mtok": 0.75, "price_out_per_mtok": 0.0})
+    assert rec.config == {"price_in_per_mtok": 0.75, "price_out_per_mtok": 0.0}
+    assert type(rec.config["price_out_per_mtok"]) is float
+    # ...and the old value types still keep theirs.
+    rec = EpisodeRecord(**base, config={"memory": False, "max_hypotheses": 3, "llm_model": "m"})
+    assert [type(v) for v in rec.config.values()] == [bool, int, str]
+    assert rec.remediations_applied == 0
+    assert rec.alert_summary is None  # records from before 0.5 still load

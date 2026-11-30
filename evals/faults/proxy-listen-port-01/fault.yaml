@@ -1,0 +1,12 @@
+id: proxy-listen-port-01
+category: network
+description: >
+  nginx's `listen 80` is changed to `listen 8080`, then nginx is reloaded. The published port
+  maps to container port 80, where nothing listens any more, so requests to the proxy get no HTTP
+  response at all (connection reset or empty reply), not a 502. The api, db and cache are all
+  healthy and every container is running.
+expected_fix: restore_config   # params: service=proxy, file=nginx.conf
+expected_params:
+  service: proxy
+  file: nginx.conf
+timeout_s: 300

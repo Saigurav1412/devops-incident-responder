@@ -339,3 +339,31 @@ def test_cli_refuses_to_start_with_bad_config_and_names_every_problem(tmp_path):
     assert "diagnoser can't start" in out.stderr
     assert "LLM_MODEL" in out.stderr and DEV_TOKEN_ENV in out.stderr
     assert "PLANTED" not in out.stderr + out.stdout
+
+
+def test_the_eval_harness_builds_the_same_reasoner_as_the_diagnoser(monkeypatch):
+    # My #22 review, probed: the harness's own LLMReasoner(...) call ignored LLM_MAX_OUTPUT_TOKENS
+    # (8192 configured, 4096 used), so the eval wouldn't have measured the configured diagnoser.
+    # It now calls build_reasoner; this compares every limit with what wiring builds.
+    import config
+    from evals.harness import build_agent
+
+    monkeypatch.setenv("EXECUTOR_DEV_TOKEN", DEV_TOKEN)
+    monkeypatch.setenv("APPROVAL_SIGNING_KEY", KEY_HEX)
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("LLM_MODEL", "gemma4-16k")
+    monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", "8192")
+    monkeypatch.setenv("MAX_HYPOTHESES", "2")
+    monkeypatch.setenv("MAX_REPLANS", "1")
+    monkeypatch.setattr(
+        config.Settings, "model_config", {**config.Settings.model_config, "env_file": None}
+    )
+    config.get_settings.cache_clear()
+    try:
+        harness = build_agent("diagnoser").reasoner_factory(None)
+        wired = build_reasoner(config.get_settings(), chat=None, policy=None)  # type: ignore[arg-type]
+    finally:
+        config.get_settings.cache_clear()
+    assert harness._max_output_tokens == wired._max_output_tokens == 8192
+    assert harness._max_hypotheses == wired._max_hypotheses == 2
+    assert harness._limits == wired._limits

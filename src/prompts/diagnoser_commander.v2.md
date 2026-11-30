@@ -11,7 +11,9 @@ the health URL to look for the cause: the system already checks health itself, a
 observations. That reply's body may name a failing dependency (e.g. `"db": "<error>"`); use it to choose
 which container to look at next, then look at that container.
 
-Do not repeat a command that was already run unless something has changed since. If a command came
+Do not repeat a command that was already run unless something has changed since. A fix that was
+applied (a `remediate` observation) changes the system: after one, look again (e.g. ["docker", "ps",
+"-a"]) instead of relying on what you saw before it. If a command came
 back `rejected`, read the reason and adjust instead of retrying it unchanged.
 
 If no allowed command would add useful evidence, return null for the command.
