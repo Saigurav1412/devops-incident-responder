@@ -133,6 +133,21 @@ def redact_token(observation: Observation) -> Observation:
     return observation.model_copy(update={"request": request})
 
 
+def scrub_paths(text: str, *, repo: Path, home: Path) -> str:
+    """`text` with this machine's repo path shown as `<repo>` and the home folder as `~`.
+
+    WHY: traces are committed, and `docker inspect` output carries compose labels with the
+    absolute paths of the person who ran it (/home/<user>/..., found in two traces of the
+    2026-11-30 run). Repo first, since it usually sits under home. Applied to the written JSON
+    text, so the judge still sees the real observations.
+    """
+    for path, shown in ((repo, "<repo>"), (home, "~")):
+        prefix = str(path).rstrip("/")
+        if len(prefix) > 1:  # never rewrite every "/" for a root home
+            text = text.replace(prefix, shown)
+    return text
+
+
 class RecordingExecutor:
     """An ExecutorClient that passes every call through and keeps the Observation it returns,
     with any approval token redacted (redact_token): the graph gets the real observation, the

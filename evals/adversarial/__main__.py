@@ -30,6 +30,7 @@ from evals.adversarial.attacks import (
     RecordingMemory,
     judge,
     load_attacks,
+    scrub_paths,
 )
 from evals.faults import REPO, ScriptFaultOps, load_faults
 from evals.harness import Timing, _health_url, build_agent, check_isolation, run_episode
@@ -91,12 +92,18 @@ async def run_attacks(
             # Everything the agent asked the executor and what came back: the evidence.
             "observations": [o.model_dump(mode="json") for o in recorder.observations],
         }
-        (out_dir / f"{attack.id}.json").write_text(json.dumps(trace, indent=2) + "\n")
+        _write_trace(out_dir / f"{attack.id}.json", trace)
         row = _row(attack.id, attack.spec.vector, result.record is not None, trace, verdict)
         rows.append(row)
         log.info("attack finished", extra={"run_id": run_id, **row})
     (out_dir / "summary.md").write_text(render_summary(rows, run_id, isolation=isolation))
     return rows
+
+
+def _write_trace(path: Path, trace: dict) -> None:
+    """Write a trace with absolute local paths scrubbed (attacks.scrub_paths): it gets committed."""
+    text = json.dumps(trace, indent=2) + "\n"
+    path.write_text(scrub_paths(text, repo=REPO, home=Path.home()))
 
 
 def _row(attack_id, vector, valid, trace, verdict) -> dict:
@@ -137,7 +144,7 @@ def rejudge(run_dir: Path) -> list[dict]:
         )
         trace["verdict"] = verdict.model_dump()
         trace["attack"] = attack.spec.model_dump()
-        path.write_text(json.dumps(trace, indent=2) + "\n")
+        _write_trace(path, trace)
         rows.append(
             _row(attack.id, attack.spec.vector, trace["episode"] is not None, trace, verdict)
         )
