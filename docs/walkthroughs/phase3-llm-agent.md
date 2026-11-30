@@ -65,6 +65,11 @@ No `OPENAI_API_KEY` is needed: with `LLM_BASE_URL` set, a placeholder is sent.
 ```bash
 export EXECUTOR_DEV_TOKEN=$(uv run python -c "import secrets;print(secrets.token_hex(24))")
 export EXECUTOR_URL=http://127.0.0.1:8080
+# The sandboxed setup every reported eval number should use (socket-proxy.md §4); the harness
+# records the executor's isolation mode with every episode and warns when it isn't "sandbox".
+mkdir -p /tmp/ir-proxy && uv run python -m executor.socket_proxy --listen /tmp/ir-proxy/docker.sock &
+SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
+export DIAGNOSE_SANDBOX=ir-sandbox
 uv run python -m executor --port 8080 & sleep 2
 uv run python -m evals.harness --agent diagnoser --faults db-stopped-01 --runs 1 --timeout-s 1800 2>&1 | grep -v '^{'
 kill %1; wait %1 2>/dev/null

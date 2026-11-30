@@ -208,6 +208,15 @@ Skills (`id`, `name`, `description`, `tags` are all required in v1.0):
 | `diagnose` | run one read-only diagnostic command | no |
 | `remediate` | run one catalog action that changes the target | **yes** |
 
+The `diagnose` skill's tags include `isolation:<mode>`: how this executor isolates diagnostics
+(`CommandRunner.isolation`).
+- `sandbox`: in the sandbox container, behind the socket proxy.
+- `proxy`: executor subprocesses, with Docker through the proxy.
+- `none`: executor subprocesses on the real socket (dev only).
+
+The eval harness reads it from the card and records it as `diagnostics_isolation` in every
+episode's config.
+
 Auth: Cloud Run calls with a Google-signed ID token for `diagnoser-sa` in `Authorization: Bearer …`
 (A2A carries no credentials inside messages). The executor verifies the token's audience and
 service-account email, and rejects a missing or unsupported `A2A-Version`, before reading the payload.
@@ -542,6 +551,8 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
 - `alert_summary` (0.5): exactly what the agent was told (`Alert.summary`): `ALERT_BASE` plus the
   monitor's probe, one line, printable characters only, ≤ 300 chars of probe. Untrusted (it holds
   the target app's response body). Records from before 0.5 have `null`.
+- `config` also holds, for the diagnoser agents, `diagnostics_isolation` (`sandbox` | `proxy` |
+  `none` | `unknown`), read from the executor's Agent Card. The harness warns when it isn't `sandbox`.
 - `config` (0.5: values may be floats): the ablation switches, plus for LLM runs `llm_model`,
   `llm_base_url`, `price_in_per_mtok`, `price_out_per_mtok`.
 - Episodes whose reset or inject failed, or whose fault didn't take (each `inject.sh` ends with a

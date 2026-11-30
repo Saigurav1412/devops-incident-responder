@@ -140,6 +140,16 @@ class CommandRunner:
         # already points at the socket proxy.
         self.sandbox = sandbox
 
+    @property
+    def isolation(self) -> str:
+        """How diagnostics are isolated: `sandbox` (in the sandbox container, behind the socket
+        proxy), `proxy` (executor subprocesses, Docker through the proxy) or `none` (executor
+        subprocesses, real socket; dev only). Advertised on the Agent Card's diagnose skill as
+        the tag `isolation:<mode>`, so every eval result can record which one it ran with."""
+        if self.sandbox:
+            return "sandbox"
+        return "proxy" if self.diagnose_env is not self.env else "none"
+
     def sandbox_argv(self, argv: list[str], timeout_s: int) -> list[str]:
         """The host argv that runs an already-validated `argv` inside the sandbox container.
 

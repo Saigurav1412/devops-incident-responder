@@ -130,3 +130,68 @@ def test_the_image_has_every_binary_the_validator_allows():
     installed = re.search(r"apk add --no-cache (.+)", DOCKERFILE).group(1).split()
     assert {"docker-cli", "curl", "procps"} <= set(installed)
     assert DOCKERFILE.startswith("#") and re.search(r"^FROM alpine:\d+\.\d+$", DOCKERFILE, re.M)
+
+
+# -- the isolation mode is on the Agent Card, and the harness records it --------------------------
+
+
+def _app(runner):
+    from executor import IdempotencyStore, Remediator
+    from executor.server import create_app
+    from test_executor_server import URL, fake_verify
+
+    remediator = Remediator(runner, b"k" * 32, IdempotencyStore())
+    return create_app(runner, remediator, fake_verify, URL, "diagnose policy text")
+
+
+@pytest.mark.parametrize(
+    ("kw", "mode"),
+    [
+        (
+            {"sandbox": "ir-sandbox", "diagnose_docker_host": "unix:///tmp/ir-proxy/docker.sock"},
+            "sandbox",
+        ),
+        ({"diagnose_docker_host": "unix:///tmp/ir-proxy/docker.sock"}, "proxy"),
+        ({}, "none"),
+    ],
+)
+def test_the_harness_reads_the_isolation_mode_from_the_real_executors_card(kw, mode):
+    from starlette.testclient import TestClient
+
+    from evals.harness import executor_isolation
+    from test_executor_server import GOOD
+
+    runner = CommandRunner(CommandValidator(), env={}, **kw)
+    assert runner.isolation == mode
+    with TestClient(_app(runner), base_url="http://testserver") as http:
+        assert executor_isolation("http://testserver", GOOD, http=http) == mode
+        # Without the token the card is refused (auth middleware): the harness says unknown,
+        # it doesn't guess.
+        assert executor_isolation("http://testserver", "wrong-token", http=http) == "unknown"
+
+
+def test_an_unreachable_executor_is_unknown():
+    from evals.harness import executor_isolation
+
+    assert executor_isolation("http://127.0.0.1:9", "t") == "unknown"
+
+
+def test_main_records_the_isolation_and_warns_when_not_sandboxed(tmp_path, monkeypatch, capsys):
+    # The harness writes the mode into every episode's config, and says so loudly when it isn't
+    # the sandbox: an eval number must say whether its diagnostics ran sandboxed.
+    import evals.harness as h
+    from contracts import EpisodeRecord
+    from test_harness import FakeOps, FixingAgent
+
+    ops = FakeOps()
+    monkeypatch.setattr(h, "build_agent", lambda name, **_: FixingAgent(ops))
+    monkeypatch.setattr(h, "ScriptFaultOps", lambda **_: ops)
+    monkeypatch.setattr(h, "_health_url", lambda: "http://127.0.0.1:8088/health")
+    for mode, warned in (("proxy", True), ("sandbox", False)):
+        monkeypatch.setattr(h, "executor_isolation", lambda url, token, http=None, m=mode: m)
+        out = tmp_path / mode
+        h.main(["--agent", "diagnoser-scripted", "--faults", "db-stopped-01", "--out", str(out)])
+        (episodes,) = out.glob("*/*/episodes.jsonl")
+        rec = EpisodeRecord.model_validate_json(episodes.read_text().splitlines()[0])
+        assert rec.config["diagnostics_isolation"] == mode
+        assert ("WARNING" in capsys.readouterr().err) is warned
