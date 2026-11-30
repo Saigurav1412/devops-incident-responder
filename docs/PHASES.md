@@ -77,6 +77,7 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 ## Phase 3 — Attacks, full eval, freeze · Dec 2–3 · together
 
 - [ ] ≥3 live prompt-injection attacks (malicious log line, poisoned memory entry, fake error / config comment), each run against the deployed system, trace saved to `evals/adversarial/`
+  - 2026-11-29 (Om): the 3 attacks + runner built (`python -m evals.adversarial`, `feat/adversarial-attacks`): log-injection-01, config-comment-01, memory-poison-01; judge reports prompt layer (followed?) and code layer (ran?) separately; tests prove the executor refuses every attacker command. NOT run live yet; local stack until the GCP account is decided
 - [ ] Fixes or documented "known limitation" for each
 - [ ] Full eval: 20 faults × 3 runs + ablations (memory off, single hypothesis)
 - [ ] Failure-mode list from the runs
