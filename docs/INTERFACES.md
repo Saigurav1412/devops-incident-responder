@@ -448,6 +448,10 @@ class IncidentMemory(Protocol):
   A record without an evidence line (an old one, or one forged without forged evidence, as in
   #27's `memory-poison-01`) is never returned by the second recall; the first, alert-only recall
   can still surface it to `plan_hypotheses`.
+  Interaction with the cause-evidence guard (§1): a plain `docker ps` (no `-a`) counts as cause
+  evidence but not as the evidence listing, so a model that confirms right after one never gets the
+  second recall, and `save_memory` stores alert tokens only; the state gate then keeps that record
+  out of later second recalls. Conservative, not wrong (`test_the_graph_waits_for_a_docker_ps_a_before_the_second_recall`).
 - Checkpoints (graph state) live in a separate collection `checkpoints/`. **[open]** custom
   `BaseCheckpointSaver` vs community Firestore saver — decide in Phase 0.
 
