@@ -141,7 +141,7 @@ class FakeProcesses(CommandRunner):
         super().__init__(CommandValidator())
         self.ran: list[list[str]] = []
 
-    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None):
+    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None, env=None):
         self.ran.append(list(argv))
         out = "FATAL: the database system is shutting down" if argv == LOGS else "ok"
         return RunOutcome(

@@ -38,7 +38,7 @@ class RecordingRunner:
         self.delay = delay
         self.fail = fail
 
-    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None):
+    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None, env=None):
         self.calls.append(list(argv))
         if self.delay:
             await asyncio.sleep(self.delay)
