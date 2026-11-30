@@ -145,6 +145,10 @@ rather than store a `verified` record for a fix that didn't run.
   placeholder `not-needed` when that's empty, never the OpenAI key. OpenAI's URL is passed explicitly
   (`https://api.openai.com/v1`), never `None`: with `None` the SDK reads the `OPENAI_BASE_URL` env
   var, which would redirect the OpenAI key (test: `test_an_openai_base_url_env_var_cannot_redirect_the_openai_key`). Errors become `ChatModelError("<status> <ErrorType>")` (no key, prompt or body).
+  **If a server refuses `json_schema` without naming it** in the error's `message`/`param`/`code`,
+  its 400 is reported instead of retried: `ChatModelError("400 BadRequestError")` on every call is
+  the sign; add its wording to `openai_chat._SCHEMA_WORDS`. Setting `LLM_BASE_URL` to OpenAI's own
+  URL makes it "custom" (it gets `LLM_API_KEY`); leave it empty for OpenAI.
   A refusal or empty answer is an error. Missing `usage` counts 0 tokens.
 - The policy summaries are cached for the diagnoser's process lifetime. **Deploy note:** after an
   executor redeploy that changes `allowlist.yaml` / `remediation.yaml`, restart the diagnoser too
