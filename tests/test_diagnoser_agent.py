@@ -423,3 +423,45 @@ def test_remediations_applied_counts_every_fix_that_ran(target):  # noqa: F811
     # A fix the executor refused didn't run.
     refused = Rig(target, executor_key=bytes.fromhex("ef" * 32)).handle("db-stopped-01")
     assert refused.remediations_applied == 0
+
+
+@pytest.mark.parametrize(("scope", "stored_at_end"), [("repeat", 1), ("run", 2)])
+def test_memory_scope_through_the_real_pipeline(target, tmp_path, scope, stored_at_end):  # noqa: F811
+    # Two repeats of one fault. The diagnoser saves each verified fix to memory. With
+    # memory_scope=repeat, r2 starts empty, so it can't recall its own r1 incident (Om's choice
+    # on Sai's #25 review); with memory_scope=run it can, and the store holds both.
+    from evals.harness import Timing, run_suite
+    from test_harness import FakeOps
+
+    rig = Rig(target)
+    asyncio.run(
+        run_suite(
+            [FAULTS["db-stopped-01"]],
+            rig.agent,
+            FakeOps(),
+            runs=2,
+            out_dir=tmp_path,
+            run_id="r",
+            config={"memory_scope": scope},
+            timing=Timing(poll_s=0.0, inject_check_s=0.0, settle_s=0.0, timeout_s=60),
+            progress=lambda _: None,
+        )
+    )
+    assert len(rig.agent.memory) == stored_at_end
+
+
+def test_new_repeat_keeps_the_kind_of_store(target):  # noqa: F811
+    # Sai's #29 review: new_repeat (and memory=false) must make a store of the agent's own kind,
+    # not silently swap in an InMemoryIncidentMemory (e.g. Firestore later, or an instrumented
+    # store in a test).
+    class CountingMemory(InMemoryIncidentMemory):
+        made = 0
+
+        def __init__(self):
+            super().__init__()
+            CountingMemory.made += 1
+
+    rig = Rig(target)
+    rig.agent.memory_factory = CountingMemory
+    rig.agent.new_repeat()
+    assert isinstance(rig.agent.memory, CountingMemory) and CountingMemory.made == 1
