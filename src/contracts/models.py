@@ -46,8 +46,10 @@ class Alert(_Strict):
     alert_id: Identifier
     source: Literal["healthcheck", "eval_harness", "manual"]
     service: Identifier
-    # Written by our monitor/harness, not by the target app, so it's semi-trusted.
-    # Still capped: an alert summary should never be a place to paste a log dump.
+    # Written by our monitor/harness, but UNTRUSTED: since contract 0.5 it carries what the
+    # monitor's probe saw, i.e. the target app's own response body (Sai's #22 review). It reaches
+    # the model only inside a fenced data block; never put it in Slack or a prompt unfenced.
+    # Capped: an alert summary should never be a place to paste a log dump.
     summary: Annotated[str, Field(max_length=500)]
     fired_at: AwareDatetime
 
@@ -230,7 +232,9 @@ class EpisodeRecord(_Strict):
     run_id: str
     fault_id: Identifier
     repeat: Annotated[int, Field(ge=1)]
-    config: dict[str, bool | int | str]
+    # float since 0.5: the LLM run records its prices here (0.75 was rejected and 0.0 was
+    # stored as False under bool | int | str).
+    config: dict[str, bool | int | float | str]
     resolved: bool
     time_to_resolve_s: float | None  # None when not resolved
     replans: int
@@ -249,6 +253,14 @@ class EpisodeRecord(_Strict):
     agent_outcome: (
         Literal["resolved", "escalated", "rejected", "budget_exceeded", "open"] | None
     ) = None
+    # Fixes the agent got approved AND the executor ran (state COMPLETED), right or wrong. The
+    # harness approves every proposal, so a wrong fix a human might have rejected still runs:
+    # this counts them (first LLM run, 2026-11-29: 4 wrong fixes for one incident).
+    remediations_applied: Annotated[int, Field(ge=0)] = 0
+    # The alert the agent was given (Alert.summary). With the probe in the alert it's the biggest
+    # factor in how hard a fault is, so a result must show what the agent was told (Sai's #22
+    # review). None in records written before 0.5. Untrusted text: see Alert.summary.
+    alert_summary: Annotated[str, Field(max_length=500)] | None = None
 
 
 # Observation references models defined after it; resolve the forward references now.

@@ -312,3 +312,114 @@ def test_every_replan_round_runs_its_diagnostic(target):  # noqa: F811
     rig = Rig(target, health=(False, True))
     rig.handle("db-stopped-01")
     assert sum(1 for a in rig.runner.argvs if a == ["docker", "ps", "-a"]) == 2
+
+
+# --- the LLM agent (`--agent diagnoser`): Sai's LLMReasoner, scripted FakeChatModel -------------
+
+LLM_SCRIPT = [
+    '{"hypotheses": [{"statement": "postgres crashed", "evidence_needed": ["db logs"]}]}',
+    '{"command": ["docker", "logs", "--tail", "100", "ir-target-db-1"], "reason": "db logs"}',
+    '{"assessments": [{"id": "h1", "status": "confirmed", "confidence": 0.9, "reason": "FATAL"}]}',
+    '{"action": "restart_service", "params": [{"name": "service", "value": "db"}],'
+    ' "rationale": "postgres exited", "rollback": null}',
+]
+
+
+def llm_rig(target, script=LLM_SCRIPT, **agent_kw):  # noqa: F811 (the fixture, passed on)
+    from diagnoser.fakes import FakeChatModel
+    from diagnoser.reasoner import LLMReasoner
+
+    rig = Rig(target)
+    chat = FakeChatModel(list(script), input_tokens=100, output_tokens=20)
+    s = rig.agent.settings
+    reasoner = LLMReasoner(
+        chat,
+        rig.agent.executor,  # the policy text comes from the REAL executor's Agent Card
+        max_hypotheses=s.max_hypotheses,
+        max_iterations=s.max_iterations,
+        max_tool_calls=s.max_tool_calls,
+        max_replans=s.max_replans,
+    )
+    rig.agent.reasoner_factory = lambda _fault: reasoner
+    for k, v in agent_kw.items():
+        setattr(rig.agent, k, v)
+    return rig, chat
+
+
+def test_llm_episode_runs_through_both_real_stacks(target):  # noqa: F811
+    rig, chat = llm_rig(target, price_in_per_mtok=0.75, price_out_per_mtok=4.5)
+    report = rig.handle("db-stopped-01")
+    assert report.outcome == "resolved"
+    assert rig.remediation_runner.calls[-1][-2:] == ["restart", "db"]
+    assert [c["schema_name"] for c in chat.calls] == [
+        "PlanAnswer",
+        "CommandAnswer",
+        "AssessAnswer",
+        "ProposeAnswer",
+    ]
+    # Budget 0.4's split reaches the episode, and cost = measured tokens x the stated price.
+    assert (report.tokens_in, report.tokens_out) == (400, 80)
+    assert report.cost_usd == round((400 * 0.75 + 80 * 4.5) / 1e6, 6)
+
+
+def test_the_llm_agent_never_sees_the_fault(target):  # noqa: F811
+    # The harness hands the fault to the reasoner FACTORY; the LLM factory must drop it. Nothing
+    # fault-specific (its id, its expected fix's wording) may reach any prompt.
+    rig, chat = llm_rig(target)
+    rig.handle("db-stopped-01")
+    fault = FAULTS["db-stopped-01"]
+    text = "\n".join(m.content for c in chat.calls for m in c["messages"])
+    assert fault.id not in text
+    assert "fixed by" not in text  # FaultScriptedReasoner's wording, as a canary
+    # ...while the executor's real policy text (from its Agent Card) does reach the prompt.
+    assert "restart_service" in text and "docker logs" in text
+
+
+def test_token_split_falls_back_to_the_total():
+    from evals.diagnoser_agent import _token_split
+
+    assert _token_split({"tokens": 480, "tokens_in": 400, "tokens_out": 80}) == (400, 80)
+    assert _token_split({"tokens": 30}) == (30, 0)  # scripted reasoners: total only
+    assert _token_split({"tokens": 0, "tokens_in": 0, "tokens_out": 0}) == (0, 0)
+
+
+def test_build_agent_diagnoser_needs_a_model_and_names_the_run_after_it(monkeypatch):
+    import config
+
+    monkeypatch.setenv("EXECUTOR_DEV_TOKEN", "d" * 40)
+    monkeypatch.setenv("APPROVAL_SIGNING_KEY", KEY_HEX)
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.setattr(
+        config.Settings, "model_config", {**config.Settings.model_config, "env_file": None}
+    )
+    config.get_settings.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="LLM_MODEL"):
+            build_agent("diagnoser")
+        monkeypatch.setenv("LLM_MODEL", "gemma4-16k")
+        config.get_settings.cache_clear()
+        agent = build_agent("diagnoser", price_in=1.0, price_out=2.0)
+        assert agent.name == "diagnoser-gemma4-16k"
+        assert (agent.price_in_per_mtok, agent.price_out_per_mtok) == (1.0, 2.0)
+        assert agent.reasoner_factory(FAULTS["db-stopped-01"]).__class__.__name__ == "LLMReasoner"
+    finally:
+        config.get_settings.cache_clear()
+
+
+def test_slug_makes_model_names_safe_for_run_ids():
+    from evals.harness import _slug
+
+    assert _slug("gpt-5.4-mini") == "gpt-5.4-mini"
+    assert _slug("gemma4:e4b") == "gemma4-e4b"
+    assert _slug("../../etc") == "etc"  # no path separators or leading dots survive
+    assert _slug("") == "unnamed"
+
+
+def test_remediations_applied_counts_every_fix_that_ran(target):  # noqa: F811
+    # One right fix -> 1. A refuted fix + a second one -> 2 (the harness approves both).
+    assert Rig(target).handle("db-stopped-01").remediations_applied == 1
+    assert Rig(target, health=(False, True)).handle("db-stopped-01").remediations_applied == 2
+    # A fix the executor refused didn't run.
+    refused = Rig(target, executor_key=bytes.fromhex("ef" * 32)).handle("db-stopped-01")
+    assert refused.remediations_applied == 0

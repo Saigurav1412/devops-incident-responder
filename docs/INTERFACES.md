@@ -519,7 +519,8 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
  "resolved": true, "time_to_resolve_s": 142.3, "replans": 1, "tool_calls": 14,
  "tokens_in": 38210, "tokens_out": 2120, "cost_usd": 0.041,
  "blocked_actions": 0, "outcome": "resolved", "langsmith_run_url": "...",
- "approval_wait_s": 0.0, "agent_outcome": "resolved"}
+ "approval_wait_s": 0.0, "agent_outcome": "resolved", "remediations_applied": 1,
+ "alert_summary": "GET /health through the proxy is failing: HTTP 503 {...}"}
 ```
 
 - `resolved` / `time_to_resolve_s`: the **oracle's** verdict, timed from the alert to the first
@@ -531,6 +532,14 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
   finished but the stack is still unhealthy.
 - `approval_wait_s`: time spent waiting for approval (scripted approver: ~0); reports show TTR with
   and without it.
+- `remediations_applied` (0.5): fixes that were approved and that the executor ran (COMPLETED), right
+  or wrong. The harness approves every proposal, so this shows how many fixes a human would have
+  been asked to approve, and how many wrong ones ran.
+- `alert_summary` (0.5): exactly what the agent was told (`Alert.summary`): `ALERT_BASE` plus the
+  monitor's probe, one line, printable characters only, ≤ 300 chars of probe. Untrusted (it holds
+  the target app's response body). Records from before 0.5 have `null`.
+- `config` (0.5: values may be floats): the ablation switches, plus for LLM runs `llm_model`,
+  `llm_base_url`, `price_in_per_mtok`, `price_out_per_mtok`.
 - Episodes whose reset or inject failed, or whose fault didn't take (each `inject.sh` ends with a
   `confirm` of its own fault, and the oracle must fail), are written to `invalid.jsonl` and excluded.
 

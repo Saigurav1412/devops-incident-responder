@@ -91,7 +91,7 @@ git fetch origin && git switch feat/target-stack
 ./target/up.sh                     # pulls images, builds api:good + api:broken, waits healthy
 ./target/oracle.sh                 # expect "ok"
 
-for f in db-stopped-01 proxy-bad-upstream-01 api-bad-db-url-01 cache-maxmemory-01 api-bad-image-01; do
+for d in evals/faults/*/; do f=$(basename "$d")
   echo "== $f"
   ./evals/faults/$f/inject.sh
   sleep 5
