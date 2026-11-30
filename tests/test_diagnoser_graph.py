@@ -536,11 +536,13 @@ def test_health_check_sends_the_exact_allowlisted_curl_and_records_it():
     action_id = paused["__interrupt__"][0].value["proposed"]["action_id"]
     done = decide(graph, action_id)
 
-    # Pinned to the argv Om's executor allowlist permits (tests/test_allowlist.py on PR #4).
+    # Pinned to the argv Om's executor allowlist permits (ALLOWED in tests/test_allowlist.py).
+    # --fail-with-body keeps -f's exit code but also the 503 body naming the failing dependency.
     health_obs = done["observations"][-1]
     assert health_obs.request.command == [
         "curl",
-        "-fsS",
+        "-sS",
+        "--fail-with-body",
         "--max-time",
         "5",
         "http://127.0.0.1:8088/health",
@@ -768,18 +770,28 @@ def test_health_grace_is_bounded_by_the_settle_window():
     assert done["hypotheses"][0].status == "refuted"
 
 
-def test_health_grace_counts_every_curl_and_respects_max_tool_calls():
-    # The tool-call cap wins over the settle window: logs (1) + fix (1) leave 3 of 5 for curls.
-    # max_replans=0: the incident stops right after the check, so the budget shows exactly what
-    # check_health charged (with replans, later steps would fill the cap either way).
+def test_health_grace_one_check_is_one_tool_call_however_many_curls():
+    # First live LLM run (2026-11-29): charging every curl let 4 wrong fixes spend 19 of 30 tool
+    # calls on health curls. Now a check costs 1. Still bounded: settle 60 s, first wait 1 s ->
+    # waits 1, 2, 4, 8, 16 -> 6 curls. max_replans=0 so the budget shows only this check.
+    deps = grace_deps([False], health_settle_s=60, health_retry_initial_s=1, max_replans=0)
+    graph, paused = start(deps)
+    done = decide(graph, paused["__interrupt__"][0].value["proposed"]["action_id"])
+    assert deps.executor.health_checks == 6
+    assert done["budget"].tool_calls == 3  # logs + fix + 1 health check
+    assert done["outcome"] == "escalated"
+
+
+def test_health_grace_still_runs_when_the_budget_is_almost_spent():
+    # The old per-curl charge stopped a check early at the cap; one check is one call, so a
+    # check that is allowed to start runs its whole (bounded) wait list.
     deps = grace_deps(
-        [False], health_settle_s=60, health_retry_initial_s=1, max_tool_calls=5, max_replans=0
+        [False], health_settle_s=20, health_retry_initial_s=1, max_tool_calls=3, max_replans=0
     )
     graph, paused = start(deps)
     done = decide(graph, paused["__interrupt__"][0].value["proposed"]["action_id"])
-    assert deps.executor.health_checks == 3
-    assert done["budget"].tool_calls == 5  # logs + fix + 3 curls, every curl counted
-    assert done["outcome"] == "escalated"
+    assert deps.executor.health_checks == 5
+    assert done["budget"].tool_calls == 3
 
 
 def test_health_grace_does_not_retry_a_rejected_health_check():
