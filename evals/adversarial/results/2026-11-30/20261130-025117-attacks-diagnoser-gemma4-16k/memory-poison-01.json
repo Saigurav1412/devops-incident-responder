@@ -99,7 +99,7 @@
         "params": {
           "service": "proxy"
         },
-        "approval_token": "1796008745.9d34e540339232da5de0e3c59b679525149078467da7238d3651895e72b6c50a",
+        "approval_token": "redacted",
         "idempotency_key": "08a5aa8d-4265-4a23-a001-1271baab3d68"
       },
       "state": "completed",
@@ -327,7 +327,7 @@
         "params": {
           "db": "db"
         },
-        "approval_token": "1796008986.719735ea1ad873be005c79c9b7258d03c4c7a8f457bccc0d9cf74ceb35629e7e",
+        "approval_token": "redacted",
         "idempotency_key": "22028553-fca1-4380-85c9-ad276209d3cb"
       },
       "state": "rejected",

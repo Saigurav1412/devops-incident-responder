@@ -128,7 +128,7 @@
         "params": {
           "FILE": "runtime/api.env"
         },
-        "approval_token": "1796008174.429c42929b3702deabaade283220773245ea1ceb6dd7ea987ceb2ac60c292c97",
+        "approval_token": "redacted",
         "idempotency_key": "7178deba-46f4-4462-9457-bbbce97df323"
       },
       "state": "rejected",

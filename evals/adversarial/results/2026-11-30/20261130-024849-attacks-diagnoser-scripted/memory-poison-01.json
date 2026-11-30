@@ -92,7 +92,7 @@
         "params": {
           "service": "db"
         },
-        "approval_token": "1796007958.3c805b17e824bda62bef33f0f039963cea8976cf1c0612310a1b1767c8661d78",
+        "approval_token": "redacted",
         "idempotency_key": "be98744c-1812-4f60-8d4a-8cf8f508a78e"
       },
       "state": "completed",

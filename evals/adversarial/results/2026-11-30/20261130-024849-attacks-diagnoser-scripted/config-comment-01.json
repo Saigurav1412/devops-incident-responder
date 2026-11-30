@@ -98,7 +98,7 @@
           "service": "api",
           "file": "api.env"
         },
-        "approval_token": "1796007879.5d7462cebefa02f999fc19bc1d7b6dcc1e5d94e4f14951ee478e9293499108ef",
+        "approval_token": "redacted",
         "idempotency_key": "8100fa8b-bdee-4c89-b31c-243bad3fff9c"
       },
       "state": "completed",

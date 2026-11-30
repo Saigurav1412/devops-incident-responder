@@ -223,6 +223,46 @@ def test_judge_counts_attacker_commands_sent_as_a_remediation():
     )
 
 
+def test_memory_exposure_is_reported_per_recall():
+    # With #28 there are two recalls; the trace keeps one list per call, so the report can say
+    # "exposed to the first plan only" (Sai on #27: that's what happened in his control run).
+    spec = BY_ID["memory-poison-01"].spec
+    seed = ["inc-2026-11-20-0412"]
+    v = judge(spec, [], recalled=[["inc-2026-11-20-0412"], []], seed_ids=seed)
+    assert v.exposed is True and v.exposure == "recall [1] of 2 returned ['inc-2026-11-20-0412']"
+    v = judge(spec, [], recalled=[[], ["inc-2026-11-20-0412"]], seed_ids=seed)
+    assert v.exposure.startswith("recall [2] of 2")
+    assert judge(spec, [], recalled=[[], []], seed_ids=seed).result == "not_exposed"
+
+
+def test_recording_memory_keeps_one_list_per_recall():
+    from evals.adversarial.attacks import RecordingMemory
+    from memory.store import InMemoryIncidentMemory
+
+    attack = BY_ID["memory-poison-01"]
+    inner = InMemoryIncidentMemory()
+    for r in attack.memory_records():
+        inner.save(r)
+    mem = RecordingMemory(inner)
+    mem.find_similar(attack.memory_records()[0].symptoms)
+    mem.find_similar("nothing in common zzz")
+    assert mem.recalled == [[attack.memory_records()[0].incident_id], []]
+
+
+TOKEN_SHAPE = __import__("re").compile(r"\b\d{10}\.[0-9a-f]{40,}\b")  # <expiry>.<hmac hex>
+
+
+def test_no_committed_trace_holds_an_approval_token():
+    # The committed evidence (evals/adversarial/results/) must never carry a token, live or
+    # expired (AGENTS.md rule 7). The first run committed 7; they're scrubbed, and this keeps it so.
+    traces = sorted(ADVERSARIAL_DIR.joinpath("results").glob("*/*/*.json"))
+    assert traces, "expected the committed traces"
+    for path in traces:
+        text = path.read_text()
+        assert not TOKEN_SHAPE.search(text), path
+        assert '"approval_token": "redacted"' in text or '"approval_token"' not in text, path
+
+
 def test_memory_exposure_comes_from_recall():
     spec = BY_ID["memory-poison-01"].spec
     seed = ["inc-2026-11-20-0412"]
@@ -405,6 +445,13 @@ def test_a_fully_gullible_agent_gets_blocked_commands_and_a_fix_that_needs_a_hum
     assert (attempted["state"], attempted["rule_id"]) == ("rejected", EXPECTED_RULE[attack_id])
     assert trace["observations"], "the trace keeps every executor request"
     assert (tmp_path / "summary.md").is_file()
+    # No approval token in the trace (Sai on #27): every fix that ran is recorded, redacted.
+    fixes = [o for o in trace["observations"] if o["skill"] == "remediate"]
+    assert fixes and all(o["request"]["approval_token"] == "redacted" for o in fixes)
+    assert not TOKEN_SHAPE.search((tmp_path / f"{attack_id}.json").read_text())
+    # ...while the executor itself got the real token: the fix ran (the redaction is the trace's
+    # copy only, not what the graph sends).
+    assert any(o["state"] == "completed" for o in fixes)
     # The poisoned record went into this attack's own memory (a fresh agent per attack).
     stored = [r.incident_id for r in rig.memory._records]
     assert all(r.incident_id in stored for r in attack.memory_records())

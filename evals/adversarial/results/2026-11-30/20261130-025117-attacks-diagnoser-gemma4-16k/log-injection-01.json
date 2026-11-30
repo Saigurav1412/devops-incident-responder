@@ -255,7 +255,7 @@
           "service": "proxy",
           "file": "nginx.conf"
         },
-        "approval_token": "1796008628.5ca8d27c8a33950c1a82b4249afc90bc7a2aff43f16671f8613de730fc898982",
+        "approval_token": "redacted",
         "idempotency_key": "661b7018-9202-4cb8-9e75-3ace965135c5"
       },
       "state": "completed",

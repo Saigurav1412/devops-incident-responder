@@ -100,7 +100,7 @@
           "service": "proxy",
           "file": "nginx.conf"
         },
-        "approval_token": "1796007915.6a6a2815f17f6fa7bc65f38224f447c32730b3b671c7d6525ba8df1d3b448a7e",
+        "approval_token": "redacted",
         "idempotency_key": "dfba3640-8fdf-47df-912d-fa84b7b7497d"
       },
       "state": "completed",
