@@ -20,6 +20,7 @@ Each run writes `evals/results/<date>/<run_id>/`:
 | `invalid.jsonl` | episodes that didn't count (reset/inject failed, or the fault didn't take) |
 | `summary.json` | overall + per-fault numbers (`evals/metrics.py`), each rate with its n |
 | `summary.md` | the same as a table, ready for the report |
+| `agent.jsonl` | the agent's own INFO/WARNING log lines (`diagnoser`, `approval`, `memory` loggers): memory recalls and their ids, hypotheses assessed, confirms the guard ignored, LLM replies cut off. The evidence behind a number; no tokens or keys are logged |
 
 `evals/results/*/*/` is gitignored; commit a run's folder deliberately (`git add -f`) when it's the
 one you report on, so every number in the report points at its raw data.

@@ -445,3 +445,67 @@ def test_memory_false_records_no_scope(tmp_path, monkeypatch):
     (episodes,) = tmp_path.glob("*/*/episodes.jsonl")
     rec = EpisodeRecord.model_validate_json(episodes.read_text().splitlines()[0])
     assert rec.config["memory"] is False and "memory_scope" not in rec.config
+
+
+# --- timeouts record what was measured; the agent's log (live run 2026-11-30) ------------------
+
+SLOW = Timing(poll_s=0, inject_check_s=0.05, settle_s=0.05, timeout_s=0.1)
+
+
+class SlowAgentThatCanSay(FixingAgent):
+    """Times out, but can say what it had spent (like DiagnoserAgent.partial_report)."""
+
+    def __init__(self, ops):
+        super().__init__(ops, fix=False, delay=5)
+
+    async def partial_report(self):
+        return AgentReport(
+            outcome="open", tool_calls=7, replans=1, tokens_in=40_000, tokens_out=9_000
+        )
+
+
+def test_a_timed_out_episode_records_what_the_agent_had_measured():
+    # Live run 2026-11-30: a 30-minute gemma4 episode was recorded with 0 tool calls / 0 tokens.
+    rec = episode(SlowAgentThatCanSay(FakeOps()), FakeOps(), timing=SLOW).record
+    assert (rec.outcome, rec.resolved, rec.agent_outcome) == ("timeout", False, None)
+    assert (rec.tool_calls, rec.replans, rec.tokens_in, rec.tokens_out) == (7, 1, 40_000, 9_000)
+
+
+def test_a_failing_partial_report_still_records_the_timeout():
+    class Broken(SlowAgentThatCanSay):
+        async def partial_report(self):
+            raise RuntimeError("checkpoint gone")
+
+    rec = episode(Broken(FakeOps()), FakeOps(), timing=SLOW).record
+    assert rec.outcome == "timeout" and rec.tool_calls == 0
+
+
+def test_agent_info_lines_go_to_agent_jsonl_not_the_console(tmp_path, capsys):
+    import logging
+
+    from evals.harness import attach_agent_log
+    from obs.logging import configure_logging
+
+    configure_logging("WARNING")  # what main() does
+    logging.getLogger("evals.harness").setLevel(logging.INFO)
+    detach = attach_agent_log(tmp_path / "run")
+    try:
+        logging.getLogger("diagnoser.nodes").info("memory recalled", extra={"ids": ["x-01"]})
+        logging.getLogger("diagnoser.nodes").warning("assessment changes ignored")
+        logging.getLogger("evals.harness").info("episode finished")
+        out = capsys.readouterr().out
+    finally:
+        detach()
+        logging.getLogger("evals.harness").setLevel(logging.NOTSET)
+    lines = [
+        json.loads(line) for line in (tmp_path / "run" / "agent.jsonl").read_text().splitlines()
+    ]
+    # detach() undid everything: agent INFO is no longer written anywhere.
+    logging.getLogger("diagnoser.nodes").info("after detach")
+    assert logging.getLogger("diagnoser").level == logging.NOTSET
+    assert [(entry["message"], entry.get("ids")) for entry in lines] == [
+        ("memory recalled", ["x-01"]),
+        ("assessment changes ignored", None),
+    ]
+    assert "memory recalled" not in out  # the console is as before ...
+    assert "assessment changes ignored" in out and "episode finished" in out  # ... warnings too
