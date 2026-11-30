@@ -35,6 +35,7 @@ Newest at the bottom. Move an item from **Open** to **Decided** when both agree.
 | Question | Options | Leaning |
 |---|---|---|
 | Firestore checkpointer | custom `BaseCheckpointSaver` / community package | try community package, fall back to custom |
+| Memory recall key (Sai, 2026-11-30, from the #25 review) | alert text only (today) / a second recall after the first diagnostics, keyed on alert + evidence / embeddings (Firestore, on hold) | **Sai: second recall on alert + evidence.** Measured with #22's probe alerts on #25's 12 faults: `proxy-bad-upstream-01/-02` and `api-oom-01` have byte-identical alerts, as do `db-stopped-01` and `db-oom-01`; word-overlap recall (`InMemoryIncidentMemory`) ranks `api-oom-01` above `proxy-bad-upstream-01` for `-02`, and `api-bad-db-url-02` doesn't recall `-01` in its top 3 once other db faults are stored. Also: the harness keeps memory across repeats, so from `r2` every fault recalls itself (pair effect only isolated in `r1`) |
 | LLM key and spend cap (Sai, 2026-11-27) | own OpenAI key / course credits / local model only | decide together with the GCP account; until then dev and tests use mocks or a local OpenAI-compatible server |
 | Target stack contents | app + Postgres + Redis + nginx / something smaller | smallest stack that supports 20 distinct faults |
 | GCP credits | current coupon / request extra | estimate VM hours first; stop the VM when idle |

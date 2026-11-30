@@ -137,7 +137,9 @@ rather than store a `verified` record for a fix that didn't run.
   retry with `json_object`, and once that works the instance uses `json_object` for every later call;
   any other 400 (context too long, a bad parameter) is reported at once. **Keys:** `OPENAI_API_KEY`
   is sent only to OpenAI (`LLM_BASE_URL` empty); a custom `LLM_BASE_URL` gets `LLM_API_KEY`, or the
-  placeholder `not-needed` when that's empty, never the OpenAI key. Errors become `ChatModelError("<status> <ErrorType>")` (no key, prompt or body).
+  placeholder `not-needed` when that's empty, never the OpenAI key. OpenAI's URL is passed explicitly
+  (`https://api.openai.com/v1`), never `None`: with `None` the SDK reads the `OPENAI_BASE_URL` env
+  var, which would redirect the OpenAI key (test: `test_an_openai_base_url_env_var_cannot_redirect_the_openai_key`). Errors become `ChatModelError("<status> <ErrorType>")` (no key, prompt or body).
   A refusal or empty answer is an error. Missing `usage` counts 0 tokens.
 - The policy summaries are cached for the diagnoser's process lifetime. **Deploy note:** after an
   executor redeploy that changes `allowlist.yaml` / `remediation.yaml`, restart the diagnoser too

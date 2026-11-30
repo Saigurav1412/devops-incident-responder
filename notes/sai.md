@@ -65,3 +65,9 @@
 - AI-generated (Claude Code): `wiring.py`, `__main__.py`, the lifespan hooks, 10 tests. My choices: list every config problem at once, and send the dev token only to a localhost executor.
 - Verified by: an in-process e2e against Om's real executor with a Slack-signed click → resolved; a subprocess test of the CLI's refusal; 6 mutations; and a manual smoke with both real processes on localhost.
 - Went wrong: (1) the smoke test crashed on the stale site-packages `config.py` (Om's #17 bug, reproduced live). (2) TestClient's worker thread broke Om's sqlite store; the diagnoser correctly escalated on the executor's FAILED answer, which was reassuring, and the test now runs in one event loop.
+
+## 2026-11-29 — live-run fixes (#24), #19 follow-ups (#26), merges, reviews of Om's #22/#23/#25
+- AI-generated (Claude Code): the cause-evidence guard, cut-off error messages, prompts v2, the Modelfile, `wiring.build_reasoner`, the adapter key/fallback rules, their tests; the review drafts for #22, #23 and #25 (I chose what to post).
+- Verified by: real live runs and probes against Ollama and the real stack, a harness run of Om's #22 (5/5) and #25 (7/7 scripted, 5 wrong fixes don't heal), 25+ mutation checks, and SDK behaviour checked by running it (OPENAI_BASE_URL redirect, `exc.message` = whole body).
+- Went wrong: (1) Claude first blamed the output limit for gemma4's cut-offs; probes showed Ollama's 4K context window. (2) The first schema-400 check matched `exc.message`, which turned out to be the whole body (could echo the prompt); a surviving mutation exposed it. (3) Two PR descriptions overclaimed (mutations "earlier on commit 1", "Ollama accepted json_schema in my live runs"); both were cut back to what the logs show.
+- Went right: probing the harness's reasoner against wiring's found a drift before any eval used it; capturing the real alert texts showed the memory-ablation pairs won't work with word-overlap recall.
