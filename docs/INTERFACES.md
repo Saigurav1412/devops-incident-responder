@@ -609,7 +609,10 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
   `resolved=false` is a false resolution.
 - `outcome`: `resolved` if the oracle passed; otherwise `timeout` / `error` (agent didn't finish /
   raised), the agent's own `escalated` / `rejected` / `budget_exceeded`, or `escalated` when the agent
-  finished but the stack is still unhealthy.
+  finished but the stack is still unhealthy. On `timeout`, `replans`, `tool_calls`, `tokens_*`,
+  `cost_usd`, `blocked_actions` and `remediations_applied` are what the agent had measured up to its
+  last finished step (`partial_report`, read from the graph checkpoint), not zeros; an agent that
+  can't say keeps zeros.
 - `approval_wait_s`: time spent waiting for approval (scripted approver: ~0); reports show TTR with
   and without it.
 - `remediations_applied` (0.5): fixes that were approved and that the executor ran (COMPLETED), right
