@@ -375,6 +375,9 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   too. The container:
   - runs as the executor's uid, with a read-only root filesystem, `cap_drop: ALL`,
     `no-new-privileges`, and pid and memory limits;
+  - runs an init as PID 1 (`init: true`), which reaps each exec's leftover processes. Without it,
+    busybox `timeout`'s watchdogs pile up as zombies until `pids_limit` refuses new execs
+    (`procReady not received`, found on WSL2, 2026-11-30); `tests/test_sandbox_docker.py` checks it;
   - has only two mounts: the proxy's socket directory (its `DOCKER_HOST`) and `target/runtime/`
     read-only. The real socket is never mounted, and neither is `known-good/`;
   - uses the host network, so the allowlisted health URL means the same inside (DECISIONS 2026-11-29).
@@ -621,12 +624,12 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
 - `alert_summary` (0.5): exactly what the agent was told (`Alert.summary`): `ALERT_BASE` plus the
   monitor's probe, one line, printable characters only, ≤ 300 chars of probe. Untrusted (it holds
   the target app's response body). Records from before 0.5 have `null`.
-- `config` also holds, for the diagnoser agents, `diagnostics_isolation` (`sandbox` | `proxy` |
-  `none` | `unknown`), read from the executor's Agent Card. The harness warns when it isn't `sandbox`.
-  The attack runner (`evals.adversarial`) records the same value in each trace and its summary.
 - `config` (0.5: values may be floats): the ablation switches (`memory`, `max_hypotheses`, and for
   agents with memory `memory_scope` = `repeat` (default: empty memory per repeat) or `run`), plus for LLM runs `llm_model`,
   `llm_base_url`, `price_in_per_mtok`, `price_out_per_mtok`.
+- `config` also holds, for the diagnoser agents, `diagnostics_isolation` (`sandbox` | `proxy` |
+  `none` | `unknown`), read from the executor's Agent Card. The harness warns when it isn't `sandbox`.
+  The attack runner (`evals.adversarial`) records the same value in each trace and its summary.
 - Episodes whose reset or inject failed, or whose fault didn't take (each `inject.sh` ends with a
   `confirm` of its own fault, and the oracle must fail), are written to `invalid.jsonl` and excluded.
 
