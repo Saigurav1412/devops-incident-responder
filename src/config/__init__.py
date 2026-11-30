@@ -31,10 +31,20 @@ class Settings(BaseSettings):
     # OpenAI API. Set it to use another OpenAI-compatible server (e.g. a local Ollama at
     # http://localhost:11434/v1) with no code change (DECISIONS: LLM row).
     llm_base_url: str = ""
+    # The key sent to LLM_BASE_URL (when set). OPENAI_API_KEY is never sent there: a wrong base
+    # URL must not receive the OpenAI key (Om's review on #19). Empty = a placeholder is sent
+    # (local servers like Ollama need no key).
+    llm_api_key: SecretStr | None = None
     # Per-call timeout and the SDK's own retry count for transient errors (429, 5xx, network).
     # The reasoner itself never retries a provider error (it applies its safe default instead).
     llm_timeout_s: float = Field(default=60.0, ge=5.0, le=600.0)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
+    # Output-token limit per call (`max_completion_tokens`). For "thinking" models it includes
+    # the hidden reasoning, so leave room (gemma4 used ~650-900 output tokens per answer in the
+    # first live runs, 2026-11-27). The per-incident cap still bounds the total
+    # (MAX_TOKENS_PER_INCIDENT). Not the same as the SERVER's context window (prompt + output):
+    # a local Ollama defaults to 4K, which is what cut those runs off; see INTERFACES §1.1.
+    llm_max_output_tokens: int = Field(default=4096, ge=256, le=32768)
     embedding_model: str = ""
 
     # --- GCP ---
@@ -45,6 +55,11 @@ class Settings(BaseSettings):
     # so this is the proxy as seen from there. Must be one of the executor allowlist's exact
     # curl URLs (src/security/allowlist.yaml), or every health check comes back REJECTED.
     health_url: str = "http://127.0.0.1:8088/health"
+    # The target's docker compose project: its containers are named <project>-<service>-<n>.
+    # The second memory recall reads container states from `docker ps -a` for these containers
+    # only (diagnoser/evidence.py); other containers on the host are ignored. Must match the
+    # executor's `compose_project` (src/security/allowlist.yaml).
+    target_compose_project: str = Field(default="ir-target", pattern=r"^[a-z0-9][a-z0-9_-]*$")
     # Grace period for check_health after a fix (INTERFACES §1). The fixed curl is retried with
     # exponential backoff: the first wait is HEALTH_RETRY_INITIAL_S, each next one doubles, and
     # no wait starts that would take the total past HEALTH_SETTLE_S (defaults: curls at 0, 1, 3,

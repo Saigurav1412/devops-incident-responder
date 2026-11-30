@@ -5,11 +5,11 @@ up as a reviewable diff and each eval run can record which version it used. Owne
 
 | File | Used by | Placeholders |
 |---|---|---|
-| `diagnoser_common.v1.md` | every diagnoser call (system message) | `{diagnose_policy}`, `{remediate_policy}` |
-| `diagnoser_planner.v1.md` | `Reasoner.plan` | `{max_hypotheses}` |
-| `diagnoser_commander.v1.md` | `Reasoner.next_command` | none |
-| `diagnoser_assessor.v1.md` | `Reasoner.assess` | none |
-| `diagnoser_proposer.v1.md` | `Reasoner.propose` | none |
+| `diagnoser_common.v2.md` | every diagnoser call (system message) | `{diagnose_policy}`, `{remediate_policy}` |
+| `diagnoser_planner.v2.md` | `Reasoner.plan` | `{max_hypotheses}` |
+| `diagnoser_commander.v2.md` | `Reasoner.next_command` | none |
+| `diagnoser_assessor.v2.md` | `Reasoner.assess` | none |
+| `diagnoser_proposer.v2.md` | `Reasoner.propose` | none |
 
 Rules:
 - Placeholders use `str.format`, so a literal `{` or `}` is written `{{` / `}}`.
@@ -19,3 +19,10 @@ Rules:
 - The prompt is not a guardrail (AGENTS.md rule 1). Everything it asks for is also enforced in code:
   output schemas in `diagnoser/reasoner.py`, the merge rules in `apply_assessment`, the executor's
   allowlist and approval token.
+
+History:
+- v1 (2026-11-26): first version.
+- v2 (2026-11-27): after the first live runs (gemma4 via Ollama) diagnosed the proxy and restarted the
+  wrong service twice: the planner spreads hypotheses over the component chain, the commander starts
+  with `docker ps -a`, the assessor never confirms from the health curl alone (also enforced in code:
+  `nodes.has_cause_evidence`). common and proposer are unchanged copies.

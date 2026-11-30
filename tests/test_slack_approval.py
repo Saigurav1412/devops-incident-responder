@@ -25,7 +25,7 @@ from approval.slack_signature import (
 from config import Settings
 from contracts import Alert, Hypothesis, ProposedAction
 from contracts.approval_token import verify
-from diagnoser.fakes import FakeExecutorClient, ScriptedReasoner
+from diagnoser.fakes import EVIDENCE_ARGV, FakeExecutorClient, ScriptedReasoner
 from diagnoser.graph import build_graph, new_incident_state, thread_config
 from diagnoser.ports import DiagnoserDeps, FixProposal
 from memory.store import InMemoryIncidentMemory
@@ -81,7 +81,7 @@ class Setup:
         self.executor = FakeExecutorClient(clock=self.clock)
         reasoner = ScriptedReasoner(
             plans=[[Hypothesis(id="h1", statement="postgres is down")]],
-            commands=[None],
+            commands=[EVIDENCE_ARGV],  # cause evidence, needed before a confirm
             assessments=[[Hypothesis(id="h1", statement="postgres is down", status="confirmed")]],
             proposals=[FixProposal("restart_service", {"service": "db"}, "db container exited")],
         )

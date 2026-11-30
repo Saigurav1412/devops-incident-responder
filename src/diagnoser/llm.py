@@ -35,8 +35,17 @@ class ChatResult:
 
 
 class ChatModelError(Exception):
-    """The provider call failed (network, auth, rate limit, refusal). Message must not contain
-    the API key or the prompt: it is logged."""
+    """The provider call failed (network, auth, rate limit, refusal, output cut off). Message
+    must not contain the API key or the prompt: it is logged.
+
+    `input_tokens` / `output_tokens`: what the failed call still cost, when the provider said
+    (e.g. a reply cut off at the output limit used the whole limit). 0 when unknown.
+    """
+
+    def __init__(self, message: str, input_tokens: int = 0, output_tokens: int = 0) -> None:
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
 
 
 class ChatModel(Protocol):

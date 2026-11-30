@@ -8,11 +8,15 @@ WHY:  decided with Om on PR #14: one adapter on the `openai` SDK, pointed at a p
       change, not a code change. Everything provider-independent (prompts, fencing, validation,
       repair, safe defaults, token accounting) stays in reasoner.py and is not repeated here.
 HOW:  1. `response_format={"type": "json_schema", ..., "strict": True}` with the strict schema.
-      2. If the server answers 400 (some OpenAI-compatible servers don't support json_schema),
-         retry the same call once with `{"type": "json_object"}`. The reasoner validates every
-         reply against the full Pydantic model either way, so no bound is lost.
+      2. If the server answers 400 BECAUSE OF response_format (some OpenAI-compatible servers
+         don't support json_schema), retry the same call once with `{"type": "json_object"}`, and
+         remember it: later calls on this instance go straight to json_object. Any other 400
+         (context too long, a bad parameter) is reported, not retried. The reasoner validates
+         every reply against the full Pydantic model either way, so no bound is lost.
       3. Every SDK error becomes ChatModelError("<status> <ErrorType>"): no key, no prompt, no
          response body, because the reasoner logs the message.
+      4. The key: OPENAI_API_KEY only ever goes to the OpenAI API. A custom LLM_BASE_URL gets
+         LLM_API_KEY, or a placeholder if that's empty (see `chat_model_from_settings`).
 
 The model name, endpoint, key, timeout and retries all come from Settings (AGENTS.md rule 6).
 """
@@ -35,6 +39,11 @@ log = get_logger(__name__)
 # Sent instead of a key to an OpenAI-compatible server that needs none (e.g. local Ollama).
 # Only used when LLM_BASE_URL is set; the OpenAI API itself always needs a real key.
 NO_KEY_PLACEHOLDER = "not-needed"  # noqa: S105 (not a secret: a fixed placeholder)
+
+# Where OPENAI_API_KEY goes when LLM_BASE_URL is empty. Passed explicitly, never None: with
+# base_url=None the SDK reads the OPENAI_BASE_URL environment variable (checked 2026-11-30,
+# openai 2.54.0), so a stray variable in someone's shell would receive the OpenAI key.
+OPENAI_BASE_URL = "https://api.openai.com/v1"
 
 
 # Adapted from https://github.com/openai/openai-python/blob/main/src/openai/lib/_pydantic.py
@@ -97,6 +106,30 @@ def _resolve(root: dict[str, Any], ref: str) -> dict[str, Any]:
     return node
 
 
+# Words a server uses when it refuses the structured-output request itself. Matched against the
+# error's `param`/`code`/message, only to decide whether to fall back; never logged (the message
+# can quote the prompt).
+_SCHEMA_WORDS = ("response_format", "json_schema", "structured output", "structured_output")
+
+
+def _schema_refused(exc: openai.BadRequestError) -> bool:
+    """Is this 400 about our response_format (fall back), or about something else (report it)?
+
+    WHY (Om's review on #19): falling back on ANY 400 turned a "context too long" or a bad
+    parameter into a second, equally doomed request, and hid the real error behind the retry.
+    OpenAI sets `param="response_format"`; other servers only say it in the message.
+    """
+    # Not `exc.message`: the SDK fills it with the WHOLE body ("Error code: 400 - {...}"), which
+    # can echo the prompt, so a word in an echoed prompt would trigger the fallback. The error
+    # object's own `message` field is the server's sentence about what it refused.
+    body = exc.body if isinstance(exc.body, dict) else {}
+    error = body.get("error", body)  # the SDK usually unwraps {"error": {...}} already
+    message = error.get("message") if isinstance(error, dict) else None
+    fields = (exc.param, exc.code, message)
+    text = " ".join(str(f) for f in fields if f).lower()
+    return any(word in text for word in _SCHEMA_WORDS)
+
+
 def _error(exc: openai.OpenAIError) -> ChatModelError:
     """Status and error type only. SDK exception messages can quote the response body."""
     status = getattr(exc, "status_code", None)
@@ -123,9 +156,13 @@ class OpenAIChatModel:
         if not model:
             raise ValueError("LLM_MODEL is not set")
         self._model = model
+        # Set after the server refused json_schema once and json_object worked: this backend
+        # doesn't do strict mode, so don't send a request we know fails (Om's review on #19:
+        # otherwise every call is two requests and a warning).
+        self._json_object_only = False
         self._client = AsyncOpenAI(
             api_key=api_key,
-            base_url=base_url or None,
+            base_url=base_url or OPENAI_BASE_URL,  # never None: the SDK would read the env
             timeout=timeout_s,
             max_retries=max_retries,
             http_client=http_client,
@@ -144,20 +181,27 @@ class OpenAIChatModel:
             "type": "json_schema",
             "json_schema": {"name": schema_name, "schema": strict_schema(schema), "strict": True},
         }
+        if not self._json_object_only:
+            try:
+                return await self._create(payload, strict, max_output_tokens)
+            except openai.BadRequestError as exc:
+                if not _schema_refused(exc):
+                    raise _error(exc) from None  # not about the schema: retrying won't help
+                # Some OpenAI-compatible servers reject json_schema. JSON mode still gets a
+                # JSON object back (our system prompt says "JSON", which JSON mode requires),
+                # and the reasoner validates it against the full model.
+                log.warning(
+                    "json_schema refused, retrying with json_object",
+                    extra={"schema_name": schema_name, "error": str(_error(exc))},
+                )
         try:
-            return await self._create(payload, strict, max_output_tokens)
-        except openai.BadRequestError as exc:
-            # Some OpenAI-compatible servers reject json_schema. JSON mode still gets a JSON
-            # object back (our system prompt says "JSON", which JSON mode requires), and the
-            # reasoner validates it. A 400 for another reason will fail again and be reported.
-            log.warning(
-                "json_schema refused, retrying with json_object",
-                extra={"schema_name": schema_name, "error": str(_error(exc))},
-            )
-        try:
-            return await self._create(payload, {"type": "json_object"}, max_output_tokens)
+            result = await self._create(payload, {"type": "json_object"}, max_output_tokens)
         except openai.OpenAIError as exc:
             raise _error(exc) from None
+        if not self._json_object_only:
+            self._json_object_only = True
+            log.warning("json_object works here; this model instance uses it from now on", extra={})
+        return result
 
     async def _create(
         self, messages: list[dict[str, str]], response_format: dict[str, Any], max_tokens: int
@@ -176,9 +220,38 @@ class OpenAIChatModel:
 
         if not response.choices:
             raise ChatModelError("empty_response: no choices")
-        message = response.choices[0].message
+        choice = response.choices[0]
+        message = choice.message
         if getattr(message, "refusal", None):
             raise ChatModelError("refusal")  # the text is not logged: it may quote the prompt
+        if choice.finish_reason == "length":
+            # The reply was cut off. A cut-off answer can't be valid JSON, so it's an error, and
+            # the message says WHICH limit, because the fixes differ:
+            #   * out ~ max_tokens: our LLM_MAX_OUTPUT_TOKENS was too small;
+            #   * out well below it: the SERVER's context window is full (prompt + output).
+            # The second one is what the first live runs hit (2026-11-27, gemma4 via Ollama,
+            # default 4K window: in 3,327 + out 764 ~ 4,096 tokens, no answer text; with
+            # num_ctx 16384 the same prompt answered correctly with 912 output tokens).
+            usage = response.usage
+            tokens_in = usage.prompt_tokens if usage else 0
+            tokens_out = usage.completion_tokens if usage else 0
+            if tokens_out >= max_tokens * 0.9:
+                reason = f"output_limit: reply cut off at LLM_MAX_OUTPUT_TOKENS={max_tokens}"
+            else:
+                reason = (
+                    f"context_window: the server stopped at {tokens_in} in + {tokens_out} out "
+                    f"tokens, below LLM_MAX_OUTPUT_TOKENS={max_tokens}; raise the server's "
+                    "context length (Ollama: num_ctx / OLLAMA_CONTEXT_LENGTH)"
+                )
+            log.warning(
+                "llm reply cut off",
+                extra={
+                    "reason": reason.split(":")[0],
+                    "tokens_in": tokens_in,
+                    "tokens_out": tokens_out,
+                },
+            )
+            raise ChatModelError(reason, input_tokens=tokens_in, output_tokens=tokens_out)
         if not message.content:
             raise ChatModelError("empty_response: no content")
         usage = response.usage
@@ -197,17 +270,30 @@ class OpenAIChatModel:
 def chat_model_from_settings(
     settings: Settings, *, http_client: httpx.AsyncClient | None = None
 ) -> OpenAIChatModel:
-    """Build the adapter from config. Fails loudly on a missing model or (for OpenAI) key."""
-    key = settings.openai_api_key.get_secret_value() if settings.openai_api_key else ""
-    if not key:
-        if not settings.llm_base_url:
-            raise ValueError("OPENAI_API_KEY is not set (needed unless LLM_BASE_URL is set)")
-        key = NO_KEY_PLACEHOLDER
+    """Build the adapter from config. Fails loudly on a missing model or (for OpenAI) key.
+
+    Which key goes where (Om's review on #19): OPENAI_API_KEY is sent ONLY to the OpenAI API
+    (LLM_BASE_URL empty). A custom LLM_BASE_URL gets LLM_API_KEY, or NO_KEY_PLACEHOLDER when that
+    is empty (a local Ollama needs none). WHY: a typo'd or hostile base URL must never receive
+    the OpenAI key; the two keys are separate so pointing at another provider is explicit.
+    """
+    key = llm_api_key(settings)
+    if not settings.llm_base_url and not key:
+        raise ValueError("OPENAI_API_KEY is not set (needed unless LLM_BASE_URL is set)")
     return OpenAIChatModel(
         model=settings.llm_model,
-        api_key=key,
-        base_url=settings.llm_base_url or None,
+        api_key=key or NO_KEY_PLACEHOLDER,
+        base_url=settings.llm_base_url or OPENAI_BASE_URL,  # never None, see OPENAI_BASE_URL
         timeout_s=settings.llm_timeout_s,
         max_retries=settings.llm_max_retries,
         http_client=http_client,
     )
+
+
+def llm_api_key(settings: Settings) -> str:
+    """The key for the configured endpoint: OPENAI_API_KEY for OpenAI, LLM_API_KEY otherwise.
+
+    Empty string = none set. Never returns OPENAI_API_KEY when LLM_BASE_URL is set.
+    """
+    secret = settings.llm_api_key if settings.llm_base_url else settings.openai_api_key
+    return secret.get_secret_value() if secret else ""
