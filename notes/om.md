@@ -63,3 +63,6 @@
   - #23 (for Sai): check_health uses `curl -sS --fail-with-body` (keeps the 503 body, same exit code) and one check = one tool call; allowlist accepts --fail-with-body, refuses it with -f. 514 pass, 3 mutations caught. Combined with Sai's #20, his wiring test's hard-coded `-fsS` argv is the one failure (asked him to use health_check_argv()).
   - NOT verified: curl >= 7.76 on WSL/VM; any live re-run.
 - 2026-11-29 — Verified on WSL2 (me): curl 8.5.0 (>= 7.76 for --fail-with-body); RUN_DOCKER_TESTS=1 test_runner_docker on #23's branch: 29 passed (new health curl accepted live). Note: on branches without Sai's #19, `uv sync` removes openai; switching back reinstalls it.
+- 2026-11-29 — Handoff (Claude, `/handoff`): AGENTS.md Commands now list the real eval commands (scripted, diagnoser-scripted, diagnoser with --timeout-s and prices); DECISIONS.md gained 2 Decided rows (alert carries the probe; Ollama alias gemma4-16k) and 1 Open row (model for the full eval, I want hosted). Note: `handoffs/2026-11-29-1746-om.md`.
+  - Verified at handoff: `uv run pytest` 563 passed, 33 skipped; ruff check and format clean.
+  - Next: faults 5 → 12, 3 prompt-injection attacks, sandbox + read-only socket proxy.
