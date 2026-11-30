@@ -26,60 +26,103 @@ EXEC_ID = "b" * 64
 
 
 class FakeDaemon:
-    """Answers every request with 200 + a JSON body; an upgrade gets 101 and then echoes."""
+    """Behaves like dockerd where it matters for smuggling, and records every byte it receives.
+
+    - Upgrades ONLY `POST /exec/<EXEC_ID>/start` with `Upgrade: tcp` (101, then a raw stream).
+      An unknown exec id gets a 404 like any other error.
+    - Keeps the connection open after answering, unless the request said `Connection: close`,
+      and answers pipelined requests as they come: that's what lets a smuggled request through
+      if the proxy forwards more than one.
+    - A request with `X-Test-Idle-Stream: 1` gets an open, idle stream (a follow on a quiet
+      container), to test that a client disconnect closes the upstream connection.
+    (The first version upgraded ANY request carrying `Upgrade: tcp`, more lenient than dockerd,
+    which is why it missed Sai's smuggling probe on #30.)
+    """
 
     def __init__(self, names=None) -> None:
         self.received = bytearray()
         self.connections = 0
         self.names = names or {}  # container id -> name, for the proxy's id lookups
+        self.stream_closed = asyncio.Event()  # set when a /logs stream's client went away
 
     async def handle(self, r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
         self.connections += 1
-        head = await r.readuntil(b"\r\n\r\n")
-        self.received += head
-        length = 0
-        for line in head.decode("latin-1").split("\r\n"):
-            if line.lower().startswith("content-length:"):
-                length = int(line.split(":", 1)[1])
-        if length:
-            self.received += await r.readexactly(length)
-        if b"Upgrade: tcp" in head:
-            w.write(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
-            w.write(b"exec output\n")
-            await w.drain()
-            data = await r.read(100)  # whatever the client streams after the upgrade
-            self.received += data
-            w.close()
-            return
-        first_line = head.split(b"\r\n", 1)[0]
-        if first_line.startswith(b"GET /containers/") and first_line.endswith(b"/json HTTP/1.1"):
-            # The proxy resolving an id: answer like dockerd (chunked), from `names`.
-            ref = first_line.split(b"/")[2].decode()
-            if ref not in self.names:
-                w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}")
-                w.close()
-                return
-            body = json.dumps({"Id": ref, "Name": "/" + self.names[ref]}).encode()
-            w.write(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
-                + b"%x\r\n" % len(body)
-                + body
-                + b"\r\n0\r\n\r\n"
-            )
-            await w.drain()
-            w.close()
-            return
-        body = json.dumps({"ok": True}).encode()
-        w.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
-        await w.drain()
-        # Like dockerd with Connection: close: answer, then stop reading. Anything the proxy
-        # forwarded after the first request would still land in `received`, so read briefly.
         try:
-            extra = await asyncio.wait_for(r.read(1000), 0.2)
-            self.received += extra
-        except TimeoutError:
-            pass
-        w.close()
+            while True:
+                try:
+                    head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 0.5)
+                except (TimeoutError, asyncio.IncompleteReadError):
+                    return
+                self.received += head
+                length = 0
+                for line in head.decode("latin-1").split("\r\n"):
+                    if line.lower().startswith("content-length:"):
+                        length = int(line.split(":", 1)[1])
+                if length:
+                    self.received += await r.readexactly(length)
+                first_line = head.split(b"\r\n", 1)[0]
+                keep_alive = b"connection: close" not in head.lower()
+                if (
+                    first_line.startswith(b"POST ")
+                    and b"/exec/" in first_line
+                    and b"/start " in first_line
+                ):
+                    if f"/exec/{EXEC_ID}/start".encode() in first_line and b"Upgrade: tcp" in head:
+                        w.write(
+                            b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+                        )
+                        w.write(b"exec output\n")
+                        await w.drain()
+                        data = await r.read(100)  # whatever the client streams after the upgrade
+                        self.received += data
+                        return
+                    w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}")
+                    await w.drain()
+                    if not keep_alive:
+                        return
+                    continue
+                if first_line.startswith(b"GET /containers/") and first_line.endswith(
+                    b"/json HTTP/1.1"
+                ):
+                    # The proxy resolving an id: answer like dockerd (chunked), from `names`.
+                    ref = first_line.split(b"/")[2].decode()
+                    if ref not in self.names:
+                        w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}")
+                        await w.drain()
+                        return
+                    body = json.dumps({"Id": ref, "Name": "/" + self.names[ref]}).encode()
+                    w.write(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        + b"%x\r\n" % len(body)
+                        + body
+                        + b"\r\n0\r\n\r\n"
+                    )
+                    await w.drain()
+                    return
+                if b"x-test-idle-stream: 1" in head.lower():
+                    # Like `logs?follow=1` on a quiet container: one line, then nothing, with the
+                    # connection held open. The proxy never writes again, so it only notices a
+                    # gone client if it watches the client side. We see it as EOF on our side.
+                    w.write(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\nlog line\n"
+                    )
+                    await w.drain()
+                    await r.read()  # returns when the proxy closes its upstream connection
+                    self.stream_closed.set()
+                    return
+                body = json.dumps({"ok": True}).encode()
+                w.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                await w.drain()
+                if not keep_alive:
+                    # Like dockerd with Connection: close: answer, then stop. Read briefly anyway:
+                    # anything the proxy forwarded after the request still lands in `received`.
+                    try:
+                        self.received += await asyncio.wait_for(r.read(1000), 0.2)
+                    except TimeoutError:
+                        pass
+                    return
+        finally:
+            w.close()
 
 
 @pytest.fixture
@@ -307,3 +350,76 @@ def test_an_id_never_unlocks_a_write(sockets):
         )
     )
     assert got.startswith(b"HTTP/1.1 403") and b"/stop" not in bytes(daemon.received)
+
+
+# -- Sai's probes on #30 (2026-11-30) -------------------------------------------------------------
+
+
+def test_an_upgrade_header_on_a_normal_request_cant_smuggle_a_second_one(sockets):
+    # Sai's bypass: an allowed GET with `Connection: Upgrade` + `Upgrade: tcp`, then `GET /info`
+    # pipelined. dockerd answers the GET normally and keeps reading, so if the proxy honours the
+    # upgrade, /info reaches the daemon unchecked.
+    raw = req("GET", "/_ping", extra="Connection: Upgrade\r\nUpgrade: tcp\r\n") + req(
+        "GET", "/v1.47/info"
+    )
+    got, daemon = asyncio.run(_exchange(sockets, raw))
+    assert got.startswith(b"HTTP/1.1 200")
+    sent = bytes(daemon.received)
+    assert b"/info" not in sent
+    assert b"Upgrade" not in sent and b"Connection: close" in sent
+
+
+def test_an_exec_start_the_daemon_refuses_doesnt_open_a_stream(sockets):
+    # An unknown exec id: dockerd answers 404 (no 101) and keeps the connection. Bytes after it
+    # must not be forwarded.
+    other = "e" * 64
+    raw = req(
+        "POST", f"/v1.47/exec/{other}/start", b"{}", extra="Connection: Upgrade\r\nUpgrade: tcp\r\n"
+    )
+    got, daemon = asyncio.run(
+        _exchange(sockets, raw, then=req("DELETE", "/v1.47/containers/ir-target-db-1"))
+    )
+    assert got.startswith(b"HTTP/1.1 404")
+    assert b"DELETE" not in bytes(daemon.received)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"GET /_ping HTTP/1.1\r\nX-A: one\nGET /v1.47/info HTTP/1.1\r\n\r\n",
+        b"GET /_ping HTTP/1.1\r\nX-A: one\rtwo\r\n\r\n",
+        b"GET /_ping\n HTTP/1.1\r\n\r\n",
+    ],
+    ids=["bare-LF-in-header", "bare-CR-in-header", "LF-in-request-line"],
+)
+def test_bare_cr_or_lf_inside_the_head_is_refused(sockets, raw):
+    got, daemon = asyncio.run(_exchange(sockets, raw))
+    assert got.split(b" ")[1] == b"400" and daemon.connections == 0
+
+
+def test_a_client_that_goes_away_stops_an_open_stream(sockets):
+    # Sai's side finding: a stream left open (a follow that got through, or a slow logs read)
+    # kept a proxy task and a daemon connection after the client disconnected.
+    async def run():
+        up, ro = sockets
+        daemon = FakeDaemon()
+        up_server = await asyncio.start_unix_server(daemon.handle, path=str(up))
+        proxy = await serve(ro, str(up), POLICY)
+        try:
+            r, w = await asyncio.open_unix_connection(str(ro))
+            w.write(
+                req(
+                    "GET",
+                    "/v1.47/containers/ir-target-api-1/logs?stdout=1",
+                    extra="X-Test-Idle-Stream: 1\r\n",
+                )
+            )
+            await w.drain()
+            assert (await r.read(64)).startswith(b"HTTP/1.1 200")
+            w.close()  # the client gives up
+            await asyncio.wait_for(daemon.stream_closed.wait(), 3)
+        finally:
+            proxy.close()
+            up_server.close()
+
+    asyncio.run(run())
