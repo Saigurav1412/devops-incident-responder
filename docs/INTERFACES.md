@@ -63,6 +63,7 @@ class IncidentState(TypedDict):
 
 **Nodes (fixed names, used in traces and the code map):**
 `ingest_alert → recall_memory → plan_hypotheses → diagnose → verify_hypothesis`
+(`diagnose` also recalls memory a second time, once, right after the first completed `docker ps -a`: §3)
 `verify_hypothesis --refuted--> plan_hypotheses` (replan, bounded by `MAX_REPLANS`)
 `verify_hypothesis --confirmed--> propose_fix → request_approval (interrupt) → execute_fix → check_health`
 `check_health --fail--> plan_hypotheses` · `check_health --pass--> save_memory → END`
@@ -83,7 +84,16 @@ with `"redacted"` in `approval` and in the stored `RemediateRequest` observation
 
 `verify_hypothesis` treats the reasoner's assessment as a suggestion: only `status` and `confidence` of
 existing ids change; a refuted hypothesis stays refuted; unknown ids, reworded statements and omitted
-hypotheses are ignored (omitted = unchanged).
+hypotheses are ignored (omitted = unchanged). **No confirmation without cause evidence:** a `confirmed`
+is ignored (logged as `confirm <id> without cause evidence`, status kept) until at least one *completed*
+diagnostic **since the last remediation** has run whose program isn't in `nodes.NOT_CAUSE_EVIDENCE`
+(`curl`, `uptime`, `df`, `free`) (`nodes.has_cause_evidence`). The health curl only repeats the alert's
+symptom, and the host-level commands can't say which service failed; in the first live LLM runs
+(2026-11-27) the model confirmed from the curl and restarted the wrong service. A fix changes the system,
+so evidence from before it is stale: each replan after a failed fix needs a fresh diagnostic (Om's probe
+on #24 reproduced live run 2's api-then-proxy restarts without one). The 503 body (kept since
+`--fail-with-body`) names the failing dependency, not the cause, so it still doesn't count: it's a hint
+for which container to inspect next.
 
 `check_health` sends one fixed `DiagnoseRequest` built by code, `["curl", "-sS", "--fail-with-body",
 "--max-time", "5", HEALTH_URL]`, through the normal `diagnose` skill and records each curl as an
@@ -127,8 +137,18 @@ rather than store a `verified` record for a fix that didn't run.
   chat-completions API via the `openai` SDK; `LLM_BASE_URL` empty = OpenAI. Sends
   `response_format=json_schema` with `strict: true` (schema made strict by `strict_schema()`: every
   object `additionalProperties: false` and all properties `required`; identical to the SDK's own rules,
-  checked by a test) and `max_completion_tokens`; no `temperature`. A 400 gets one retry with
-  `json_object`. Errors become `ChatModelError("<status> <ErrorType>")` (no key, prompt or body).
+  checked by a test) and `max_completion_tokens`; no `temperature`. A 400 **about `response_format`**
+  (its `param`, `code` or message names `response_format`/`json_schema`/structured output) gets one
+  retry with `json_object`, and once that works the instance uses `json_object` for every later call;
+  any other 400 (context too long, a bad parameter) is reported at once. **Keys:** `OPENAI_API_KEY`
+  is sent only to OpenAI (`LLM_BASE_URL` empty); a custom `LLM_BASE_URL` gets `LLM_API_KEY`, or the
+  placeholder `not-needed` when that's empty, never the OpenAI key. OpenAI's URL is passed explicitly
+  (`https://api.openai.com/v1`), never `None`: with `None` the SDK reads the `OPENAI_BASE_URL` env
+  var, which would redirect the OpenAI key (test: `test_an_openai_base_url_env_var_cannot_redirect_the_openai_key`). Errors become `ChatModelError("<status> <ErrorType>")` (no key, prompt or body).
+  **If a server refuses `json_schema` without naming it** in the error's `message`/`param`/`code`,
+  its 400 is reported instead of retried: `ChatModelError("400 BadRequestError")` on every call is
+  the sign; add its wording to `openai_chat._SCHEMA_WORDS`. Setting `LLM_BASE_URL` to OpenAI's own
+  URL makes it "custom" (it gets `LLM_API_KEY`); leave it empty for OpenAI.
   A refusal or empty answer is an error. Missing `usage` counts 0 tokens.
 - The policy summaries are cached for the diagnoser's process lifetime. **Deploy note:** after an
   executor redeploy that changes `allowlist.yaml` / `remediation.yaml`, restart the diagnoser too
@@ -151,6 +171,19 @@ model/key, intake token, Slack token/secret/channel, approver allowlist, approva
 Executor auth today is the local dev mode only: `EXECUTOR_DEV_TOKEN` (env var, not `.env`, ≥ 32 chars,
 the value the executor was started with), sent only to a localhost `EXECUTOR_URL`. Google ID tokens to the
 VM are not built yet (GCP on hold). HTTP clients are closed on shutdown.
+
+**Local model** (e.g. Ollama): `LLM_BASE_URL=http://127.0.0.1:11434/v1`, `LLM_MODEL=<model>`, no key.
+- **Context window ≥ 16K.** Ollama's default is 4K; our prompt alone is ~3.3k tokens, so a thinking model
+  is cut off before it answers (`context_window: …`). **Agreed setup (Sai and Om, #20):** the alias
+  `gemma4-16k` from `deploy/ollama/gemma4-16k.Modelfile` (`FROM gemma4:e4b`, `PARAMETER num_ctx 16384`):
+  `ollama create gemma4-16k -f deploy/ollama/gemma4-16k.Modelfile`, then `LLM_MODEL=gemma4-16k`. Same
+  weights, the server default stays as it is, and the model name records the context in eval run ids.
+  (`OLLAMA_CONTEXT_LENGTH=16384` for the whole server also works, but the name wouldn't show it.) Measured 2026-11-27 (gemma4:e4b, M4, the
+  real assess prompt): 4K → cut off at 3,351 in + 742 out, no answer; 16K → correct answer, 912 out, 83 s.
+- **Slow:** a 7.5B model on a laptop takes ~30–90 s per call, so raise `MAX_WALL_CLOCK_S` (and
+  `LLM_TIMEOUT_S`) for local runs, or the wall-clock cap ends the incident as `budget_exceeded`.
+- `reasoning_effort` doesn't help with gemma4: `"low"` didn't shorten the reasoning, `"none"` turns
+  thinking off and the answer got worse (one hypothesis assessed out of three).
 
 | Endpoint | Auth | Request | Response |
 |---|---|---|---|
@@ -396,7 +429,29 @@ class IncidentMemory(Protocol):
   `verified=True`. Nothing an LLM says during an incident is written directly.
 - **Read rule:** recalled records go into the prompt inside a data block marked untrusted, and a
   recalled fix is a *hypothesis*, never an action to run without the normal approval path.
-- Ablation switch: `MEMORY_ENABLED=false` makes `find_similar` return `[]`.
+- Ablation switch: `MEMORY_ENABLED=false` skips both recalls (`recalled` stays `[]`).
+- **`symptoms` format** (one string, written by code): `<service> <alert summary>` (whitespace
+  flattened to one line), optionally followed by `\nevidence: <token> <token> ...`
+  (`memory.store.compose_symptoms` / `split_symptoms`). Tokens come from `diagnoser/evidence.py`,
+  only from fixed formats and the alphabet `[a-z0-9_:]`: alert tokens `http:<status>` / `http:none`
+  and `failing:<dep>` (a /health body key whose value isn't "ok", at most 8); state tokens
+  `<service>:unhealthy|exited:<code>|restarting:<code>|created|paused|dead|removing` for each
+  `<TARGET_COMPOSE_PROJECT>-<service>-<n>` container that isn't simply up, or `containers:all_up`.
+- **Two recalls:** `recall_memory` (alert only) before planning; then, in `diagnose`, once, right
+  after the first completed `docker ps -a`/`--all` listing taken before any fix (a plain `docker ps`
+  lists running containers only, so it doesn't count), a second recall keyed on
+  alert + evidence that replaces `recalled`. Ranking for a query with state tokens: records whose
+  state tokens don't overlap, or (if the query has alert tokens) whose alert tokens don't, or that
+  name none of the query's `failing:<dep>` tokens (if it has any), are not returned; the rest rank by state overlap, then alert-token overlap, then alert words (Jaccard;
+  ties keep insertion order). A query without evidence ranks by alert words, as before. Why and
+  the measured effect: DECISIONS 2026-11-30 memory row, `tests/test_memory_recall.py`.
+  A record without an evidence line (an old one, or one forged without forged evidence, as in
+  #27's `memory-poison-01`) is never returned by the second recall; the first, alert-only recall
+  can still surface it to `plan_hypotheses`.
+  Interaction with the cause-evidence guard (§1): a plain `docker ps` (no `-a`) counts as cause
+  evidence but not as the evidence listing, so a model that confirms right after one never gets the
+  second recall, and `save_memory` stores alert tokens only; the state gate then keeps that record
+  out of later second recalls. Conservative, not wrong (`test_the_graph_waits_for_a_docker_ps_a_before_the_second_recall`).
 - Checkpoints (graph state) live in a separate collection `checkpoints/`. **[open]** custom
   `BaseCheckpointSaver` vs community Firestore saver — decide in Phase 0.
 
@@ -520,7 +575,8 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
 - `alert_summary` (0.5): exactly what the agent was told (`Alert.summary`): `ALERT_BASE` plus the
   monitor's probe, one line, printable characters only, ≤ 300 chars of probe. Untrusted (it holds
   the target app's response body). Records from before 0.5 have `null`.
-- `config` (0.5: values may be floats): the ablation switches, plus for LLM runs `llm_model`,
+- `config` (0.5: values may be floats): the ablation switches (`memory`, `max_hypotheses`, and for
+  agents with memory `memory_scope` = `repeat` (default: empty memory per repeat) or `run`), plus for LLM runs `llm_model`,
   `llm_base_url`, `price_in_per_mtok`, `price_out_per_mtok`.
 - Episodes whose reset or inject failed, or whose fault didn't take (each `inject.sh` ends with a
   `confirm` of its own fault, and the oracle must fail), are written to `invalid.jsonl` and excluded.
@@ -538,11 +594,14 @@ Output: `evals/results/<date>/<run_id>/{episodes.jsonl, invalid.jsonl, summary.j
 
 | Var | Used by | Notes |
 |---|---|---|
-| `OPENAI_API_KEY`, `LLM_MODEL` | diagnoser | model name never hard-coded; key may be empty when `LLM_BASE_URL` is set (local servers) |
+| `OPENAI_API_KEY`, `LLM_MODEL` | diagnoser | model name never hard-coded; the key is sent only to OpenAI (`LLM_BASE_URL` empty) and may be empty when `LLM_BASE_URL` is set |
+| `LLM_API_KEY` | diagnoser | key for a custom `LLM_BASE_URL` (another provider); empty = placeholder `not-needed` (local servers). `OPENAI_API_KEY` is never sent to `LLM_BASE_URL` |
+| `LLM_MAX_OUTPUT_TOKENS` | diagnoser | per-call output limit (default 4096); for thinking models it includes the reasoning. A cut-off reply is `ChatModelError("output_limit: …")` (our limit) or `("context_window: …")` (the server's window is full), and its tokens still count |
 | `LLM_BASE_URL`, `LLM_TIMEOUT_S`, `LLM_MAX_RETRIES` | diagnoser | OpenAI-compatible endpoint (empty = OpenAI); per-call timeout (60); SDK retries for 429/5xx/network (2) |
 | `EMBEDDING_MODEL` | diagnoser | |
 | `EXECUTOR_URL` | diagnoser | internal IP / DNS of the VM |
 | `HEALTH_URL` | diagnoser | what `check_health` curls, as seen from the VM; default `http://127.0.0.1:8088/health`; must match the executor's curl allowlist |
+| `TARGET_COMPOSE_PROJECT` | diagnoser | the target's compose project (default `ir-target`); memory evidence reads only `<project>-<service>-<n>` containers from `docker ps`. Must match the executor's `compose_project` |
 | `HEALTH_SETTLE_S`, `HEALTH_RETRY_INITIAL_S` | diagnoser | `check_health` grace period (§1): total wait budget and first backoff wait (doubles); defaults 20 and 1; 0 settle = one curl |
 | `INCIDENT_API_TOKEN` | diagnoser; monitor + eval harness send it | bearer token for `/incidents` (§1.1); Secret Manager in cloud; unset = intake refuses all |
 | `GCP_PROJECT`, `FIRESTORE_DATABASE` | diagnoser | |

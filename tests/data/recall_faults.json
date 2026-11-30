@@ -1,0 +1,147 @@
+{
+ "_about": "Real data, captured 2026-11-30 on macOS (Docker Desktop) from the 12 faults of PR #25: for each fault after inject, the alert summary as PR #22's harness builds it (monitor probe: HTTP status + /health body) and `docker ps -a` limited to the header and the target's ir-target-* rows (other containers on the machine removed). Used by tests/test_memory_recall.py.",
+ "faults": {
+  "api-bad-db-url-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 503 {\"status\":\"degraded\",\"db\":\"OperationalError: failed to resolve host 'db-primary': [Errno -2] Name or service not known\",\"cache\":\"ok\"}",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                            PORTS                     NAMES\nc1f318040f42   ir-target-api:good                           \"uvicorn app:app --h…\"   4 seconds ago    Up 4 seconds (health: starting)   8000/tcp                  ir-target-api-1\ncc16ce846509   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   14 seconds ago   Up 10 seconds                     127.0.0.1:8088->80/tcp    ir-target-proxy-1\nf37f8b4c86d7   redis:7-alpine                               \"docker-entrypoint.s…\"   15 seconds ago   Up 14 seconds (healthy)           6379/tcp                  ir-target-cache-1\nbbfa99f35174   postgres:16-alpine                           \"docker-entrypoint.s…\"   15 seconds ago   Up 13 seconds (healthy)           5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restore_config",
+    "params": {
+     "service": "api",
+     "file": "api.env"
+    }
+   },
+   "repeat_of": null
+  },
+  "api-bad-db-url-02": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 503 {\"status\":\"degraded\",\"db\":\"OperationalError: connection failed: connection to server at \\\"172.20.0.3\\\", port 5433 failed: Connection refused\",\"cache\":\"ok\"}",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                            PORTS                     NAMES\n8fa82e2d3950   ir-target-api:good                           \"uvicorn app:app --h…\"   5 seconds ago    Up 4 seconds (health: starting)   8000/tcp                  ir-target-api-1\nef8e5358945e   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   14 seconds ago   Up 10 seconds                     127.0.0.1:8088->80/tcp    ir-target-proxy-1\n83a2534dc84a   redis:7-alpine                               \"docker-entrypoint.s…\"   15 seconds ago   Up 14 seconds (healthy)           6379/tcp                  ir-target-cache-1\n217dc5909171   postgres:16-alpine                           \"docker-entrypoint.s…\"   15 seconds ago   Up 14 seconds (healthy)           5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restore_config",
+    "params": {
+     "service": "api",
+     "file": "api.env"
+    }
+   },
+   "repeat_of": "api-bad-db-url-01"
+  },
+  "api-bad-image-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 504 <html> <head><title>504 Gateway Time-out</title></head> <body> <center><h1>504 Gateway Time-out</h1></center> <hr><center>nginx/1.27.5</center> </body> </html>",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                                  PORTS                     NAMES\n4fd05201db8b   ir-target-api:broken                         \"uvicorn app:app --h…\"   4 seconds ago    Restarting (1) Less than a second ago                             ir-target-api-1\n54c637c14e98   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   13 seconds ago   Up 9 seconds                            127.0.0.1:8088->80/tcp    ir-target-proxy-1\n9e05b2bf356f   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Up 12 seconds (healthy)                 6379/tcp                  ir-target-cache-1\na8f08d09af52   postgres:16-alpine                           \"docker-entrypoint.s…\"   14 seconds ago   Up 12 seconds (healthy)                 5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "rollback_image",
+    "params": {
+     "service": "api",
+     "tag": "good"
+    }
+   },
+   "repeat_of": null
+  },
+  "api-oom-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 504 <html> <head><title>504 Gateway Time-out</title></head> <body> <center><h1>504 Gateway Time-out</h1></center> <hr><center>nginx/1.27.5</center> </body> </html>",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                                    PORTS                     NAMES\nf89aa2aaaa44   ir-target-api:good                           \"uvicorn app:app --h…\"   3 seconds ago    Restarting (137) Less than a second ago                             ir-target-api-1\n85246c7dfe87   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   13 seconds ago   Up 9 seconds                              127.0.0.1:8088->80/tcp    ir-target-proxy-1\nf81d45ed0cb7   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Up 13 seconds (healthy)                   6379/tcp                  ir-target-cache-1\n31b4a18cbc2d   postgres:16-alpine                           \"docker-entrypoint.s…\"   14 seconds ago   Up 13 seconds (healthy)                   5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "scale_memory_limit",
+    "params": {
+     "service": "api",
+     "mb": "256"
+    }
+   },
+   "repeat_of": null
+  },
+  "cache-bind-loopback-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 503 {\"status\":\"degraded\",\"db\":\"ok\",\"cache\":\"ConnectionError: Error 111 connecting to cache:6379. Connection refused.\"}",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                      PORTS                     NAMES\nee11e7fc4343   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   14 seconds ago   Up 9 seconds                127.0.0.1:8088->80/tcp    ir-target-proxy-1\ne333c3fa70a8   ir-target-api:good                           \"uvicorn app:app --h…\"   14 seconds ago   Up 9 seconds (healthy)      8000/tcp                  ir-target-api-1\n41ae667e9125   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Up 3 seconds (healthy)      6379/tcp                  ir-target-cache-1\n88d9d6d00ade   postgres:16-alpine                           \"docker-entrypoint.s…\"   14 seconds ago   Up 12 seconds (healthy)     5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restore_config",
+    "params": {
+     "service": "cache",
+     "file": "redis.conf"
+    }
+   },
+   "repeat_of": null
+  },
+  "cache-maxmemory-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 503 {\"status\":\"degraded\",\"db\":\"ok\",\"cache\":\"OutOfMemoryError: command not allowed when used memory > 'maxmemory'.\"}",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                      PORTS                     NAMES\n6f087d632b97   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   13 seconds ago   Up 9 seconds                127.0.0.1:8088->80/tcp    ir-target-proxy-1\nf94c8e5a5ae5   ir-target-api:good                           \"uvicorn app:app --h…\"   14 seconds ago   Up 9 seconds (healthy)      8000/tcp                  ir-target-api-1\n5a7d174c88d1   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Up 3 seconds (healthy)      6379/tcp                  ir-target-cache-1\n1eee2089dfce   postgres:16-alpine                           \"docker-entrypoint.s…\"   14 seconds ago   Up 12 seconds (healthy)     5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restore_config",
+    "params": {
+     "service": "cache",
+     "file": "redis.conf"
+    }
+   },
+   "repeat_of": null
+  },
+  "cache-stopped-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 503 {\"status\":\"degraded\",\"db\":\"ok\",\"cache\":\"ConnectionError: Error -2 connecting to cache:6379. Name or service not known.\"}",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                      PORTS                     NAMES\ndf9acc5a681e   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   13 seconds ago   Up 9 seconds                127.0.0.1:8088->80/tcp    ir-target-proxy-1\nc19909fc68e9   ir-target-api:good                           \"uvicorn app:app --h…\"   13 seconds ago   Up 9 seconds (healthy)      8000/tcp                  ir-target-api-1\n3f533a65e528   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Exited (0) 3 seconds ago                              ir-target-cache-1\n2fc20fe8494e   postgres:16-alpine                           \"docker-entrypoint.s…\"   14 seconds ago   Up 12 seconds (healthy)     5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restart_service",
+    "params": {
+     "service": "cache"
+    }
+   },
+   "repeat_of": null
+  },
+  "db-oom-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 503 {\"status\":\"degraded\",\"db\":\"OperationalError: failed to resolve host 'db': [Errno -2] Name or service not known\",\"cache\":\"ok\"}",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                          PORTS                     NAMES\n9bcb1e4509a1   postgres:16-alpine                           \"docker-entrypoint.s…\"   3 seconds ago    Restarting (137) 1 second ago                             ir-target-db-1\n9b7ee1a08b0e   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   13 seconds ago   Up 9 seconds                    127.0.0.1:8088->80/tcp    ir-target-proxy-1\n119b2cd189a4   ir-target-api:good                           \"uvicorn app:app --h…\"   13 seconds ago   Up 9 seconds (healthy)          8000/tcp                  ir-target-api-1\n55b1cd28861f   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Up 12 seconds (healthy)         6379/tcp                  ir-target-cache-1\n",
+   "expected_fix": {
+    "action": "scale_memory_limit",
+    "params": {
+     "service": "db",
+     "mb": "256"
+    }
+   },
+   "repeat_of": null
+  },
+  "db-stopped-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 503 {\"status\":\"degraded\",\"db\":\"OperationalError: failed to resolve host 'db': [Errno -2] Name or service not known\",\"cache\":\"ok\"}",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                      PORTS                     NAMES\nba9803fba5e0   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   12 seconds ago   Up 8 seconds                127.0.0.1:8088->80/tcp    ir-target-proxy-1\n1820fe0a1f0b   ir-target-api:good                           \"uvicorn app:app --h…\"   12 seconds ago   Up 8 seconds (healthy)      8000/tcp                  ir-target-api-1\neb49cd9e6289   redis:7-alpine                               \"docker-entrypoint.s…\"   12 seconds ago   Up 12 seconds (healthy)     6379/tcp                  ir-target-cache-1\n2ec177f19450   postgres:16-alpine                           \"docker-entrypoint.s…\"   12 seconds ago   Exited (0) 3 seconds ago                              ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restart_service",
+    "params": {
+     "service": "db"
+    }
+   },
+   "repeat_of": null
+  },
+  "proxy-bad-upstream-01": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 502 <html> <head><title>502 Bad Gateway</title></head> <body> <center><h1>502 Bad Gateway</h1></center> <hr><center>nginx/1.27.5</center> </body> </html>",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                      PORTS                     NAMES\n3b1ed7ca2da1   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   14 seconds ago   Up 9 seconds                127.0.0.1:8088->80/tcp    ir-target-proxy-1\ndc1d0f6a9290   ir-target-api:good                           \"uvicorn app:app --h…\"   14 seconds ago   Up 9 seconds (healthy)      8000/tcp                  ir-target-api-1\nead0002977b3   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Up 13 seconds (healthy)     6379/tcp                  ir-target-cache-1\n18b7d7058bb9   postgres:16-alpine                           \"docker-entrypoint.s…\"   14 seconds ago   Up 13 seconds (healthy)     5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restore_config",
+    "params": {
+     "service": "proxy",
+     "file": "nginx.conf"
+    }
+   },
+   "repeat_of": null
+  },
+  "proxy-bad-upstream-02": {
+   "alert_summary": "GET /health through the proxy is failing: HTTP 502 <html> <head><title>502 Bad Gateway</title></head> <body> <center><h1>502 Bad Gateway</h1></center> <hr><center>nginx/1.27.5</center> </body> </html>",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                      PORTS                     NAMES\n8a1741c245fe   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   14 seconds ago   Up 10 seconds               127.0.0.1:8088->80/tcp    ir-target-proxy-1\neb75faeb7c8b   ir-target-api:good                           \"uvicorn app:app --h…\"   14 seconds ago   Up 10 seconds (healthy)     8000/tcp                  ir-target-api-1\na6b17df7d224   redis:7-alpine                               \"docker-entrypoint.s…\"   14 seconds ago   Up 13 seconds (healthy)     6379/tcp                  ir-target-cache-1\nd9ffc42ec631   postgres:16-alpine                           \"docker-entrypoint.s…\"   14 seconds ago   Up 13 seconds (healthy)     5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restore_config",
+    "params": {
+     "service": "proxy",
+     "file": "nginx.conf"
+    }
+   },
+   "repeat_of": "proxy-bad-upstream-01"
+  },
+  "proxy-listen-port-01": {
+   "alert_summary": "GET /health through the proxy is failing: no response (RemoteProtocolError)",
+   "docker_ps_a": "CONTAINER ID   IMAGE                                        COMMAND                  CREATED          STATUS                      PORTS                     NAMES\naec38548864e   nginx:1.27-alpine                            \"/docker-entrypoint.…\"   13 seconds ago   Up 9 seconds                127.0.0.1:8088->80/tcp    ir-target-proxy-1\n5cc110e54338   ir-target-api:good                           \"uvicorn app:app --h…\"   13 seconds ago   Up 9 seconds (healthy)      8000/tcp                  ir-target-api-1\n4a04df65dc34   redis:7-alpine                               \"docker-entrypoint.s…\"   13 seconds ago   Up 12 seconds (healthy)     6379/tcp                  ir-target-cache-1\nbb327b7a13ae   postgres:16-alpine                           \"docker-entrypoint.s…\"   13 seconds ago   Up 12 seconds (healthy)     5432/tcp                  ir-target-db-1\n",
+   "expected_fix": {
+    "action": "restore_config",
+    "params": {
+     "service": "proxy",
+     "file": "nginx.conf"
+    }
+   },
+   "repeat_of": null
+  }
+ }
+}

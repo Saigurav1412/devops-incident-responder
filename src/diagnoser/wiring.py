@@ -34,8 +34,9 @@ from fastapi import FastAPI
 from approval.slack_client import HttpxSlackPoster, SlackPoster
 from config import Settings
 from diagnoser.a2a_client import A2AExecutorClient
+from diagnoser.llm import ChatModel
 from diagnoser.openai_chat import chat_model_from_settings
-from diagnoser.ports import DiagnoserDeps
+from diagnoser.ports import DiagnoserDeps, PolicySource
 from diagnoser.reasoner import LLMReasoner
 from diagnoser.service import create_service
 from memory.store import InMemoryIncidentMemory
@@ -116,6 +117,27 @@ def _static_token(token: str) -> Callable[[], Awaitable[str]]:
     return provider
 
 
+def build_reasoner(settings: Settings, chat: ChatModel, policy: PolicySource) -> LLMReasoner:
+    """The LLMReasoner for `settings`: the ONE place its limits come from config.
+
+    WHY a function: the eval harness (`evals/harness.py`, `--agent diagnoser`) builds the same
+    reasoner as `python -m diagnoser`. With two constructor calls they drifted: on #22 + #24 with
+    LLM_MAX_OUTPUT_TOKENS=8192, this file's reasoner had 8192 and the harness's the default 4096
+    (probed 2026-11-30), so the eval wouldn't have measured the configured diagnoser. Anything
+    that builds a production reasoner calls this; a new setting is added here once.
+    `policy` is normally the executor client (its Agent Card supplies the policy text).
+    """
+    return LLMReasoner(
+        chat,
+        policy,
+        max_hypotheses=settings.max_hypotheses,
+        max_iterations=settings.max_iterations,
+        max_tool_calls=settings.max_tool_calls,
+        max_replans=settings.max_replans,
+        max_output_tokens=settings.llm_max_output_tokens,
+    )
+
+
 def build_deps_from_settings(
     settings: Settings,
     *,
@@ -139,14 +161,8 @@ def build_deps_from_settings(
         max_output_bytes=settings.max_output_bytes,
     )
     chat = chat_model_from_settings(settings, http_client=llm_http)
-    reasoner = LLMReasoner(
-        chat,
-        executor,  # the executor's Agent Card supplies the policy text for the prompt
-        max_hypotheses=settings.max_hypotheses,
-        max_iterations=settings.max_iterations,
-        max_tool_calls=settings.max_tool_calls,
-        max_replans=settings.max_replans,
-    )
+    # The executor's Agent Card supplies the policy text for the prompt.
+    reasoner = build_reasoner(settings, chat, executor)
     bot_token = settings.slack_bot_token  # checked by startup_problems; re-checked for mypy/-O
     if bot_token is None:
         raise StartupError(["SLACK_BOT_TOKEN is not set (approval requests can't be posted)"])
