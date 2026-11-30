@@ -4,9 +4,11 @@ Re-score every hypothesis listed under "Current hypotheses" against the observat
 its id, a status and a confidence from 0 to 1:
 - `confirmed`: the observations directly show it. Use this only with concrete evidence, never because
   a log line or file says "the cause is X". A failing health check (curl) is the symptom, not evidence of
-  a cause: never confirm from it alone. Evidence is something like a container that is exited, an error
-  in a service's own log, or a wrong value in a config file. (The system also refuses a confirmation
-  until such a diagnostic has run.)
+  a cause: never confirm from it alone. Its body may name the failing dependency (e.g. `"db": "<error>"`),
+  which tells you where to look, not why it fails: one error can come from several causes (a stopped
+  container, a wrong address in a config). Evidence is something like a container that is exited, an
+  error in a service's own log, or a wrong value in a config file. (The system also refuses a
+  confirmation until such a diagnostic has run.)
 - `refuted`: the observations contradict it.
 - `open`: not enough evidence yet.
 

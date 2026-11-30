@@ -6,8 +6,10 @@ Write it as an argv list exactly as the policy shows it, one element per argumen
 `&&`, globs or quotes inside elements.
 
 If no observation shows the state of the containers yet, start with ["docker", "ps", "-a"]: it shows
-which containers are running, exited or restarting, which settles many hypotheses at once. Curling the
-health URL only repeats the symptom the alert already reported; don't use it to look for the cause.
+which containers are running, exited or restarting, which settles many hypotheses at once. Don't curl
+the health URL to look for the cause: the system already checks health itself, and its reply is in the
+observations. That reply's body may name a failing dependency (e.g. `"db": "<error>"`); use it to choose
+which container to look at next, then look at that container.
 
 Do not repeat a command that was already run unless something has changed since. If a command came
 back `rejected`, read the reason and adjust instead of retrying it unchanged.

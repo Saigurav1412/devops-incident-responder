@@ -859,6 +859,27 @@ def test_cause_evidence_means_a_completed_non_curl_diagnostic():
     assert has_cause_evidence([_diag(CURL_HEALTH), _diag(LOGS_CMD)])
 
 
+def test_the_health_check_body_is_a_hint_not_cause_evidence():
+    # Since #23 the health curl keeps the 503 body, which names the failing dependency (measured
+    # on the real stack with the db stopped, 2026-11-29). It says WHERE, not WHY (stopped db,
+    # removed container, broken network), so it still doesn't unlock a confirm.
+    from diagnoser.nodes import has_cause_evidence, health_check_argv
+
+    body = (
+        '{"status":"degraded","db":"OperationalError: failed to resolve host \'db\': '
+        '[Errno -2] Name or service not known","cache":"ok"}'
+    )
+    health = _diag(health_check_argv("http://127.0.0.1:8088/health")).model_copy(
+        update={
+            "result": CommandResult(
+                exit_code=22, stdout=body, stderr="", truncated=False, duration_ms=12
+            )
+        }
+    )
+    assert not has_cause_evidence([health])
+    assert has_cause_evidence([health, _diag(EVIDENCE_ARGV)])
+
+
 def test_without_evidence_a_confirm_is_ignored_but_refutes_still_apply():
     current = [hyp("a", hid="h1"), hyp("b", hid="h2")]
     assessed = [hyp("a", "confirmed", "h1"), hyp("b", "refuted", "h2")]

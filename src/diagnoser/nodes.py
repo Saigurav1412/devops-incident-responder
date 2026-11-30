@@ -135,6 +135,12 @@ def has_cause_evidence(observations: list[Observation]) -> bool:
     gemma4 via Ollama) the model confirmed "the proxy is unhealthy" from one curl and proposed
     restarting the wrong service. Anything else that ran (docker ps/logs/inspect, cat of a
     config, redis-cli, pg_isready, ...) can show the cause.
+
+    Still true with #23's `--fail-with-body`: the 503 body (`"db": "OperationalError: failed to
+    resolve host 'db'..."`, measured 2026-11-29) says WHERE it fails, not WHY. That one error fits
+    a stopped db, a removed db container or a broken network, and it's the app's own report about
+    itself. It's a good hint for which container to look at; one `docker ps -a` then shows the
+    cause, so the guard costs one tool call.
     """
     return any(
         o.skill == "diagnose"

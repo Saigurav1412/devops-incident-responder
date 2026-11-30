@@ -87,7 +87,8 @@ hypotheses are ignored (omitted = unchanged). **No confirmation without cause ev
 is ignored (logged as `confirm <id> without cause evidence`, status kept) until at least one *completed*
 diagnostic that isn't a `curl` has run (`nodes.has_cause_evidence`). The health curl only repeats the
 alert's symptom; in the first live LLM runs (2026-11-27) the model confirmed from it and restarted the
-wrong service.
+wrong service. Its 503 body (kept since `--fail-with-body`) names the failing dependency, not the cause,
+so it still doesn't count: it's a hint for which container to inspect next.
 
 `check_health` sends one fixed `DiagnoseRequest` built by code, `["curl", "-sS", "--fail-with-body",
 "--max-time", "5", HEALTH_URL]`, through the normal `diagnose` skill and records each curl as an
@@ -158,8 +159,11 @@ VM are not built yet (GCP on hold). HTTP clients are closed on shutdown.
 
 **Local model** (e.g. Ollama): `LLM_BASE_URL=http://127.0.0.1:11434/v1`, `LLM_MODEL=<model>`, no key.
 - **Context window ≥ 16K.** Ollama's default is 4K; our prompt alone is ~3.3k tokens, so a thinking model
-  is cut off before it answers (`context_window: …`). Start Ollama with `OLLAMA_CONTEXT_LENGTH=16384`, or
-  create a model with `PARAMETER num_ctx 16384` in a Modelfile. Measured 2026-11-27 (gemma4:e4b, M4, the
+  is cut off before it answers (`context_window: …`). **Agreed setup (Sai and Om, #20):** the alias
+  `gemma4-16k` from `deploy/ollama/gemma4-16k.Modelfile` (`FROM gemma4:e4b`, `PARAMETER num_ctx 16384`):
+  `ollama create gemma4-16k -f deploy/ollama/gemma4-16k.Modelfile`, then `LLM_MODEL=gemma4-16k`. Same
+  weights, the server default stays as it is, and the model name records the context in eval run ids.
+  (`OLLAMA_CONTEXT_LENGTH=16384` for the whole server also works, but the name wouldn't show it.) Measured 2026-11-27 (gemma4:e4b, M4, the
   real assess prompt): 4K → cut off at 3,351 in + 742 out, no answer; 16K → correct answer, 912 out, 83 s.
 - **Slow:** a 7.5B model on a laptop takes ~30–90 s per call, so raise `MAX_WALL_CLOCK_S` (and
   `LLM_TIMEOUT_S`) for local runs, or the wall-clock cap ends the incident as `budget_exceeded`.
