@@ -68,6 +68,7 @@ uv run python -m evals.harness --agent scripted --faults all --runs 3           
 uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs 3  # real pipeline, scripted reasoner
 uv run python -m evals.harness --agent diagnoser --faults all --runs 3 --timeout-s 1800 \
     --price-in <USD/1M in> --price-out <USD/1M out>                              # LLM from .env (LLM_MODEL, LLM_BASE_URL)
+uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800  # prompt-injection attacks (evals/adversarial/README.md)
 ```
 
 Imports: each folder under `src/` is a top-level package, so code imports `from contracts import ...`,
