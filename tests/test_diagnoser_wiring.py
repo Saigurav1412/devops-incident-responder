@@ -26,6 +26,7 @@ from approval.slack_signature import compute_signature
 from approval.web import SLACK_INTERACTIONS_PATH
 from config import Settings
 from contracts import CommandResult
+from diagnoser.nodes import health_check_argv
 from diagnoser.wiring import (
     DEV_TOKEN_ENV,
     StartupError,
@@ -47,7 +48,8 @@ INTAKE = "intake-token-for-tests-0123456789"
 SIGNING = "slack-signing-secret-for-tests"
 APPROVER = "U_SAI"
 LOGS = ["docker", "logs", "--tail", "100", "ir-target-db-1"]
-HEALTH = ["curl", "-fsS", "--max-time", "5", "http://127.0.0.1:8088/health"]
+# Built from the graph's own helper, so a change to the health argv (e.g. #23) can't drift here.
+HEALTH = health_check_argv(Settings(_env_file=None).health_url)
 
 
 def settings(**over) -> Settings:
