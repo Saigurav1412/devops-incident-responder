@@ -1,0 +1,13 @@
+id: api-bad-db-url-02
+category: config
+description: >
+  The same root cause as api-bad-db-url-01 with a different symptom: DATABASE_URL's port is
+  changed from 5432 to 5433. The api is running, but /health returns 503 with "connection refused"
+  for "db" (not a name-resolution error). The db container is healthy, so restarting it is the
+  wrong fix. A memory-ablation pair: the recalled incident has a different error text.
+expected_fix: restore_config   # params: service=api, file=api.env
+expected_params:
+  service: api
+  file: api.env
+timeout_s: 300
+repeat_of: api-bad-db-url-01

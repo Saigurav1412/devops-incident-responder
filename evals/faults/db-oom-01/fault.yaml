@@ -1,0 +1,12 @@
+id: db-oom-01
+category: resource
+description: >
+  Postgres's memory limit is cut to 8m (a typo for 800m in a capacity change). Postgres can't
+  start inside it: the container is OOM-killed and restarts in a loop, so the api's /health
+  returns 503 with a connection error for "db". Restarting the db doesn't help, because the limit
+  stays; `docker inspect` shows OOMKilled and the 8m limit.
+expected_fix: scale_memory_limit   # params: service=db, mb=256 (the known-good limit)
+expected_params:
+  service: db
+  mb: "256"
+timeout_s: 300
