@@ -43,7 +43,7 @@ from pathlib import Path
 
 from contracts import Alert, EpisodeRecord
 from evals.agents import Agent, AgentReport, NoopAgent, ScriptedAgent, ScriptedApprover
-from evals.faults import REPO, Fault, FaultOps, ScriptFaultOps, load_faults
+from evals.faults import REPO, Fault, FaultOps, ScriptFaultOps, alert_summary, load_faults
 from evals.metrics import render_markdown, summarize
 from obs.logging import configure_logging, get_logger
 
@@ -94,12 +94,13 @@ async def run_episode(
                 return EpisodeResult(None, "inject_did_not_break_stack")
             await sleep(timing.poll_s)
 
-        # 4: the agent sees only an alert, like a real page.
+        # 4: the agent sees only an alert, like a real page: the monitor's words plus what its
+        # probe saw (status + body), as a real health-check alert carries.
         alert = Alert(
             alert_id=f"{run_id}-{fault.id}-r{repeat}",
             source="eval_harness",
             service="proxy",
-            summary="GET /health through the proxy is failing",
+            summary=alert_summary(await ops.probe()),
             fired_at=datetime.now(UTC),
         )
         started = clock()
@@ -157,6 +158,8 @@ async def run_episode(
             langsmith_run_url=r.langsmith_run_url,
             approval_wait_s=round(r.approval_wait_s, 3),
             agent_outcome=report.outcome if report is not None else None,
+            remediations_applied=r.remediations_applied,
+            alert_summary=alert.summary,
         )
         log.info(
             "episode finished",
@@ -266,7 +269,7 @@ def parse_config(text: str) -> dict[str, bool | int | str]:
     return out
 
 
-def build_agent(name: str) -> Agent:
+def build_agent(name: str, *, price_in: float = 0.0, price_out: float = 0.0) -> Agent:
     if name == "noop":
         return NoopAgent()
     if name == "scripted":
@@ -283,47 +286,91 @@ def build_agent(name: str) -> Agent:
         return ScriptedAgent(
             runner, Remediator(runner, key, IdempotencyStore()), ScriptedApprover(key)
         )
-    if name == "diagnoser-scripted":
-        # The real diagnoser service + graph + Slack approval path + A2A client, talking to the
-        # executor server you started (walkthrough phase2-diagnoser-agent.md). Only the
-        # reasoner is scripted (it reads the fault's answer), so this is the pipeline's upper
-        # bound. `diagnoser` (LLM reasoner) is added once PR #14 and the provider adapter land.
-        import os
-
-        from config import get_settings
-        from diagnoser.a2a_client import A2AExecutorClient
-        from evals.diagnoser_agent import DiagnoserAgent, FaultScriptedReasoner, harness_settings
-
-        dev_token = os.environ.get("EXECUTOR_DEV_TOKEN", "")
-        if len(dev_token) < 32:
-            raise ValueError(
-                "diagnoser-scripted needs EXECUTOR_DEV_TOKEN (the same value the local executor "
-                "was started with, at least 32 characters)"
-            )
-        settings = harness_settings(get_settings())  # raises if APPROVAL_SIGNING_KEY is unusable
-
-        async def bearer() -> str:
-            return dev_token
-
-        return DiagnoserAgent(
-            name=name,
-            settings=settings,
-            executor=A2AExecutorClient(
-                settings.executor_url,
-                token_provider=bearer,
-                max_output_bytes=settings.max_output_bytes,
-            ),
-            reasoner_factory=FaultScriptedReasoner,
-        )
+    if name in ("diagnoser-scripted", "diagnoser"):
+        return build_diagnoser_agent(name, price_in=price_in, price_out=price_out)
     raise ValueError(
-        f"unknown agent {name!r}; available: noop, scripted, diagnoser-scripted "
-        "(diagnoser: after the LLM adapter lands)"
+        f"unknown agent {name!r}; available: noop, scripted, diagnoser-scripted, diagnoser"
     )
+
+
+def build_diagnoser_agent(name: str, *, price_in: float = 0.0, price_out: float = 0.0) -> Agent:
+    """The real diagnoser service + graph + Slack approval path + A2A client, talking to the
+    executor server you started (walkthroughs phase2-diagnoser-agent.md, phase3-llm-agent.md).
+
+    diagnoser-scripted: the reasoner reads the fault's answer (the pipeline's upper bound).
+    diagnoser:          Sai's LLMReasoner over the OpenAI-compatible adapter, built exactly as
+                        `python -m diagnoser` builds it (LLM_MODEL, LLM_BASE_URL, ... from .env).
+                        It gets the ALERT only: the factory drops the fault on purpose.
+    """
+    import os
+
+    from config import get_settings
+    from diagnoser.a2a_client import A2AExecutorClient
+    from evals.diagnoser_agent import DiagnoserAgent, FaultScriptedReasoner, harness_settings
+
+    dev_token = os.environ.get("EXECUTOR_DEV_TOKEN", "")
+    if len(dev_token) < 32:
+        raise ValueError(
+            f"{name} needs EXECUTOR_DEV_TOKEN (the same value the local executor "
+            "was started with, at least 32 characters)"
+        )
+    settings = harness_settings(get_settings())  # raises if APPROVAL_SIGNING_KEY is unusable
+
+    async def bearer() -> str:
+        return dev_token
+
+    executor = A2AExecutorClient(
+        settings.executor_url, token_provider=bearer, max_output_bytes=settings.max_output_bytes
+    )
+    if name == "diagnoser-scripted":
+        factory = FaultScriptedReasoner
+        agent_name = name
+    else:
+        from diagnoser.openai_chat import chat_model_from_settings
+        from diagnoser.reasoner import LLMReasoner
+
+        chat = chat_model_from_settings(settings)  # raises if LLM_MODEL / the key is missing
+        reasoner = LLMReasoner(
+            chat,
+            executor,  # the Agent Card supplies the policy text, as in diagnoser/wiring.py
+            max_hypotheses=settings.max_hypotheses,
+            max_iterations=settings.max_iterations,
+            max_tool_calls=settings.max_tool_calls,
+            max_replans=settings.max_replans,
+        )
+
+        def factory(_fault: Fault) -> LLMReasoner:
+            return reasoner  # the fault (and its answer) never reaches the LLM agent
+
+        agent_name = f"diagnoser-{_slug(settings.llm_model)}"
+    return DiagnoserAgent(
+        name=agent_name,
+        settings=settings,
+        executor=executor,
+        reasoner_factory=factory,
+        price_in_per_mtok=price_in,
+        price_out_per_mtok=price_out,
+    )
+
+
+def _health_url() -> str:
+    """The URL the harness's monitor probes for the alert: the same one the agent checks."""
+    from config import get_settings
+
+    return get_settings().health_url
+
+
+def _slug(text: str) -> str:
+    """A model name as a run-id part: gemma4-16k, gpt-5.4-mini -> safe for a directory name."""
+    out = "".join(c if c.isalnum() or c in ".-" else "-" for c in text.lower()).strip("-.")
+    return out or "unnamed"
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m evals.harness", description=__doc__.split("\n")[0])
-    p.add_argument("--agent", default="scripted", help="noop | scripted | diagnoser-scripted")
+    p.add_argument(
+        "--agent", default="scripted", help="noop | scripted | diagnoser-scripted | diagnoser"
+    )
     p.add_argument("--faults", default="all", help='"all", ids "a,b", or "cat:config"')
     p.add_argument("--runs", type=int, default=1)
     p.add_argument(
@@ -339,13 +386,31 @@ def main(argv: list[str] | None = None) -> int:
         help="how long to wait for the oracle after the agent returns",
     )
     p.add_argument("--out", type=Path, default=DEFAULT_RESULTS_DIR)
+    p.add_argument(
+        "--price-in",
+        type=float,
+        default=0.0,
+        help="USD per 1M input tokens, for the cost column (recorded in the run config)",
+    )
+    p.add_argument("--price-out", type=float, default=0.0, help="USD per 1M output tokens")
     args = p.parse_args(argv)
 
     configure_logging("WARNING")  # progress lines go to stderr; JSON logs only for problems
     logging.getLogger("evals.harness").setLevel(logging.INFO)
     faults = load_faults(args.faults)
-    agent = build_agent(args.agent)
+    agent = build_agent(args.agent, price_in=args.price_in, price_out=args.price_out)
     config = parse_config(args.config)
+    if args.agent == "diagnoser":
+        from config import get_settings
+
+        s = get_settings()
+        # Recorded with every result, so a number always says which model and price it came from.
+        config |= {
+            "llm_model": s.llm_model,
+            "llm_base_url": s.llm_base_url or "openai",
+            "price_in_per_mtok": args.price_in,
+            "price_out_per_mtok": args.price_out,
+        }
     now = datetime.now(UTC)
     run_id = f"{now:%Y%m%d-%H%M%S}-{agent.name}"
     out_dir = args.out / f"{now:%Y-%m-%d}" / run_id
@@ -355,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         run_suite(
             faults,
             agent,
-            ScriptFaultOps(),
+            ScriptFaultOps(health_url=_health_url()),
             runs=args.runs,
             out_dir=out_dir,
             run_id=run_id,

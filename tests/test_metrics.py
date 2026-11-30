@@ -85,3 +85,28 @@ def test_gave_up_but_healed_is_counted_separately():
     assert o["resolved"] == 3 and o["gave_up_but_healed"] == 2
     md = render_markdown(summarize(rs), title="t", agent="a", config={}, invalid=0)
     assert "gave up but healed 2" in md and "Gave up, healed" in md
+
+
+def test_tokens_are_reported_split_and_in_total():
+    # With a local model the price is 0, so cost alone would hide token use (2026-11-29 run).
+    rs = [
+        rec(resolved=False, outcome="escalated", tokens_in=1000, tokens_out=200),
+        rec(resolved=False, outcome="escalated", tokens_in=3000, tokens_out=400),
+    ]
+    s = summarize(rs)
+    o = s["overall"]
+    assert (o["mean_tokens_in"], o["mean_tokens_out"], o["total_tokens"]) == (2000.0, 300.0, 4600)
+    md = render_markdown(s, title="t", agent="a", config={}, invalid=0)
+    assert "tokens 4600" in md
+    assert "2000.0 / 300.0" in md
+
+
+def test_mean_fixes_applied_is_reported():
+    rs = [
+        rec(remediations_applied=4, resolved=False, outcome="escalated"),
+        rec(remediations_applied=1),
+    ]
+    s = summarize(rs)
+    assert s["overall"]["mean_remediations"] == 2.5
+    md = render_markdown(s, title="t", agent="a", config={}, invalid=0)
+    assert "Mean fixes applied" in md and "| 2.5 |" in md
