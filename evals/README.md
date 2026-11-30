@@ -43,7 +43,14 @@ It also makes the eval **easier than a bare "it's down" page**: for dependency f
 alert names the failing dependency, and for the others (bad image, bad upstream, bad config) the
 body is a proxy error page or nothing. Results before and after this change aren't comparable:
 compare runs with the same alert format only. The first LLM run (2026-11-29, 0/1) used the old,
-bare alert.
+bare alert. Each episode records the exact text in `alert_summary`, so a result shows what the
+agent was told.
+
+**It also changes what the memory ablation measures** (Sai's #22 review). Memory recall is keyed on
+`"<service> <alert summary>"`. With the old bare alert every fault had the same key, so recall
+couldn't tell faults apart. Now the key differs per fault, but some different faults still share a
+byte-identical alert (the groups are listed in `faults/README.md`). So `memory=true` vs
+`memory=false` from before and after the change measure different things.
 
 ## Episode rules (why the numbers are honest)
 

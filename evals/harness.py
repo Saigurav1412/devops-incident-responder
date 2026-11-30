@@ -159,6 +159,7 @@ async def run_episode(
             approval_wait_s=round(r.approval_wait_s, 3),
             agent_outcome=report.outcome if report is not None else None,
             remediations_applied=r.remediations_applied,
+            alert_summary=alert.summary,
         )
         log.info(
             "episode finished",

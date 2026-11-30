@@ -281,11 +281,13 @@ def test_the_alert_carries_what_the_monitor_saw():
             seen.append(alert.summary)
             return AgentReport(outcome="escalated")
 
-    episode(Recorder(), FakeOps())
+    rec = episode(Recorder(), FakeOps()).record
     assert seen == [
         'GET /health through the proxy is failing: HTTP 503 {"status": "degraded",'
         ' "db": "OperationalError: refused"}'
     ]
+    # The record shows exactly what the agent was told (Sai's #22 review).
+    assert rec.alert_summary == seen[0]
 
 
 def test_alert_summary_is_one_capped_line():
@@ -295,6 +297,11 @@ def test_alert_summary_is_one_capped_line():
     s = alert_summary("HTTP 503 line1\nline2\r\n\t" + "x" * 1000)
     assert "\n" not in s and "\r" not in s and "\t" not in s
     assert len(s) <= len(ALERT_BASE) + 2 + PROBE_MAX_CHARS
+    # split() alone leaves ESC, NUL and DEL in place (Sai's #22 review); they're dropped.
+    assert (
+        alert_summary("esc\x1b[31m nul\x00 del\x7f \u2028end")
+        == f"{ALERT_BASE}: esc[31m nul del end"
+    )
 
 
 def test_script_ops_probe_reports_status_and_body_or_no_response():
