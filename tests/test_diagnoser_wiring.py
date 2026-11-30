@@ -31,6 +31,7 @@ from diagnoser.wiring import (
     DEV_TOKEN_ENV,
     StartupError,
     build_deps_from_settings,
+    build_reasoner,
     create_app_from_settings,
     startup_problems,
 )
@@ -122,6 +123,23 @@ def test_unsafe_or_incomplete_config_is_refused(over, env, expected):
 def test_a_local_llm_needs_no_openai_key():
     s = settings(openai_api_key=None, llm_base_url="http://localhost:11434/v1")
     assert startup_problems(s, ENV) == []
+
+
+def test_build_reasoner_takes_every_limit_from_settings():
+    # The harness (--agent diagnoser) and build_deps_from_settings both use build_reasoner, so
+    # they can't drift: on #22 + #24 the harness's own copy ignored LLM_MAX_OUTPUT_TOKENS.
+    s = settings(
+        max_hypotheses=2,
+        max_iterations=7,
+        max_tool_calls=9,
+        max_replans=1,
+        llm_max_output_tokens=8192,
+    )
+    r = build_reasoner(s, chat=None, policy=None)  # type: ignore[arg-type]  (not called here)
+    assert r._max_hypotheses == 2 and r._max_output_tokens == 8192
+    assert r._limits == {"max_iterations": 7, "max_tool_calls": 9, "max_replans": 1}
+    built = build_deps_from_settings(s, env=ENV).deps.reasoner
+    assert (built._max_output_tokens, built._limits) == (r._max_output_tokens, r._limits)
 
 
 def test_built_reasoner_uses_the_configured_limits():
@@ -321,3 +339,31 @@ def test_cli_refuses_to_start_with_bad_config_and_names_every_problem(tmp_path):
     assert "diagnoser can't start" in out.stderr
     assert "LLM_MODEL" in out.stderr and DEV_TOKEN_ENV in out.stderr
     assert "PLANTED" not in out.stderr + out.stdout
+
+
+def test_the_eval_harness_builds_the_same_reasoner_as_the_diagnoser(monkeypatch):
+    # My #22 review, probed: the harness's own LLMReasoner(...) call ignored LLM_MAX_OUTPUT_TOKENS
+    # (8192 configured, 4096 used), so the eval wouldn't have measured the configured diagnoser.
+    # It now calls build_reasoner; this compares every limit with what wiring builds.
+    import config
+    from evals.harness import build_agent
+
+    monkeypatch.setenv("EXECUTOR_DEV_TOKEN", DEV_TOKEN)
+    monkeypatch.setenv("APPROVAL_SIGNING_KEY", KEY_HEX)
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("LLM_MODEL", "gemma4-16k")
+    monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", "8192")
+    monkeypatch.setenv("MAX_HYPOTHESES", "2")
+    monkeypatch.setenv("MAX_REPLANS", "1")
+    monkeypatch.setattr(
+        config.Settings, "model_config", {**config.Settings.model_config, "env_file": None}
+    )
+    config.get_settings.cache_clear()
+    try:
+        harness = build_agent("diagnoser").reasoner_factory(None)
+        wired = build_reasoner(config.get_settings(), chat=None, policy=None)  # type: ignore[arg-type]
+    finally:
+        config.get_settings.cache_clear()
+    assert harness._max_output_tokens == wired._max_output_tokens == 8192
+    assert harness._max_hypotheses == wired._max_hypotheses == 2
+    assert harness._limits == wired._limits

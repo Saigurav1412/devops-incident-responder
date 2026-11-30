@@ -83,7 +83,16 @@ with `"redacted"` in `approval` and in the stored `RemediateRequest` observation
 
 `verify_hypothesis` treats the reasoner's assessment as a suggestion: only `status` and `confidence` of
 existing ids change; a refuted hypothesis stays refuted; unknown ids, reworded statements and omitted
-hypotheses are ignored (omitted = unchanged).
+hypotheses are ignored (omitted = unchanged). **No confirmation without cause evidence:** a `confirmed`
+is ignored (logged as `confirm <id> without cause evidence`, status kept) until at least one *completed*
+diagnostic **since the last remediation** has run whose program isn't in `nodes.NOT_CAUSE_EVIDENCE`
+(`curl`, `uptime`, `df`, `free`) (`nodes.has_cause_evidence`). The health curl only repeats the alert's
+symptom, and the host-level commands can't say which service failed; in the first live LLM runs
+(2026-11-27) the model confirmed from the curl and restarted the wrong service. A fix changes the system,
+so evidence from before it is stale: each replan after a failed fix needs a fresh diagnostic (Om's probe
+on #24 reproduced live run 2's api-then-proxy restarts without one). The 503 body (kept since
+`--fail-with-body`) names the failing dependency, not the cause, so it still doesn't count: it's a hint
+for which container to inspect next.
 
 `check_health` sends one fixed `DiagnoseRequest` built by code, `["curl", "-sS", "--fail-with-body",
 "--max-time", "5", HEALTH_URL]`, through the normal `diagnose` skill and records each curl as an
@@ -151,6 +160,19 @@ model/key, intake token, Slack token/secret/channel, approver allowlist, approva
 Executor auth today is the local dev mode only: `EXECUTOR_DEV_TOKEN` (env var, not `.env`, ≥ 32 chars,
 the value the executor was started with), sent only to a localhost `EXECUTOR_URL`. Google ID tokens to the
 VM are not built yet (GCP on hold). HTTP clients are closed on shutdown.
+
+**Local model** (e.g. Ollama): `LLM_BASE_URL=http://127.0.0.1:11434/v1`, `LLM_MODEL=<model>`, no key.
+- **Context window ≥ 16K.** Ollama's default is 4K; our prompt alone is ~3.3k tokens, so a thinking model
+  is cut off before it answers (`context_window: …`). **Agreed setup (Sai and Om, #20):** the alias
+  `gemma4-16k` from `deploy/ollama/gemma4-16k.Modelfile` (`FROM gemma4:e4b`, `PARAMETER num_ctx 16384`):
+  `ollama create gemma4-16k -f deploy/ollama/gemma4-16k.Modelfile`, then `LLM_MODEL=gemma4-16k`. Same
+  weights, the server default stays as it is, and the model name records the context in eval run ids.
+  (`OLLAMA_CONTEXT_LENGTH=16384` for the whole server also works, but the name wouldn't show it.) Measured 2026-11-27 (gemma4:e4b, M4, the
+  real assess prompt): 4K → cut off at 3,351 in + 742 out, no answer; 16K → correct answer, 912 out, 83 s.
+- **Slow:** a 7.5B model on a laptop takes ~30–90 s per call, so raise `MAX_WALL_CLOCK_S` (and
+  `LLM_TIMEOUT_S`) for local runs, or the wall-clock cap ends the incident as `budget_exceeded`.
+- `reasoning_effort` doesn't help with gemma4: `"low"` didn't shorten the reasoning, `"none"` turns
+  thinking off and the answer got worse (one hypothesis assessed out of three).
 
 | Endpoint | Auth | Request | Response |
 |---|---|---|---|
@@ -539,6 +561,7 @@ Output: `evals/results/<date>/<run_id>/{episodes.jsonl, invalid.jsonl, summary.j
 | Var | Used by | Notes |
 |---|---|---|
 | `OPENAI_API_KEY`, `LLM_MODEL` | diagnoser | model name never hard-coded; key may be empty when `LLM_BASE_URL` is set (local servers) |
+| `LLM_MAX_OUTPUT_TOKENS` | diagnoser | per-call output limit (default 4096); for thinking models it includes the reasoning. A cut-off reply is `ChatModelError("output_limit: …")` (our limit) or `("context_window: …")` (the server's window is full), and its tokens still count |
 | `LLM_BASE_URL`, `LLM_TIMEOUT_S`, `LLM_MAX_RETRIES` | diagnoser | OpenAI-compatible endpoint (empty = OpenAI); per-call timeout (60); SDK retries for 429/5xx/network (2) |
 | `EMBEDDING_MODEL` | diagnoser | |
 | `EXECUTOR_URL` | diagnoser | internal IP / DNS of the VM |

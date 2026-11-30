@@ -127,8 +127,43 @@ def last_remediation(state: IncidentState) -> Observation | None:
     return None
 
 
+# Diagnostics that can't show a CAUSE: curl only repeats the alert's symptom (the allowlist only
+# lets it hit the health URL), and uptime/df/free describe the host, not which service failed
+# (Om's review on #24: a model could satisfy the guard with `uptime`).
+NOT_CAUSE_EVIDENCE = frozenset({"curl", "uptime", "df", "free"})
+
+
+def has_cause_evidence(observations: list[Observation]) -> bool:
+    """Is there a completed diagnostic SINCE THE LAST FIX that can show a cause, not a symptom?
+
+    WHY: in the first live LLM runs (2026-11-27, gemma4 via Ollama) the model confirmed "the
+    proxy is unhealthy" from one curl and proposed restarting the wrong service. docker
+    ps/logs/inspect, cat of a config, redis-cli, pg_isready, ... can show the cause; curl and the
+    host-level commands in NOT_CAUSE_EVIDENCE can't.
+
+    Only diagnostics after the last remediation count (Om's probe on #24): a fix changes the
+    system, so what was observed before it is stale. Without this, one `docker ps -a` in round 1
+    unlocked every confirm after a failed fix, and the agent restarted api, then proxy, with no
+    new look in between (live run 2's pattern). Each replan now costs one fresh diagnostic.
+
+    Still true with #23's `--fail-with-body`: the 503 body says WHERE it fails, not WHY.
+    db-stopped-01 and db-oom-01 give byte-identical bodies and need different fixes (measured
+    2026-11-30), and it's the app's own report about itself. A good hint for which container to
+    look at; one `docker ps -a` then shows the cause.
+    """
+    last_fix = max((i for i, o in enumerate(observations) if o.skill == "remediate"), default=-1)
+    return any(
+        o.skill == "diagnose"
+        and o.state == "completed"
+        and isinstance(o.request, DiagnoseRequest)
+        and o.request.command[:1] != []  # (DiagnoseRequest refuses an empty argv anyway)
+        and o.request.command[0] not in NOT_CAUSE_EVIDENCE
+        for o in observations[last_fix + 1 :]
+    )
+
+
 def apply_assessment(
-    current: list[Hypothesis], assessed: list[Hypothesis]
+    current: list[Hypothesis], assessed: list[Hypothesis], *, allow_confirm: bool = True
 ) -> tuple[list[Hypothesis], list[str]]:
     """Merge the reasoner's re-scoring into the current hypotheses, under rules code enforces.
 
@@ -142,6 +177,8 @@ def apply_assessment(
       * only `status` and `confidence` change; `statement` / `evidence_needed` are kept
       * a refuted hypothesis stays refuted, whatever the reasoner says
       * a hypothesis the reasoner left out is kept unchanged (dropping is not a way to forget)
+      * with `allow_confirm=False` (no cause evidence yet, see has_cause_evidence) a "confirmed"
+        is ignored: the hypothesis keeps its status, so the graph diagnoses again
 
     Returns (merged list in the original order, human-readable list of ignored changes).
     """
@@ -161,8 +198,12 @@ def apply_assessment(
             continue
         if update.statement != hypothesis.statement:
             ignored.append(f"reworded {hypothesis.id}")
+        status = update.status
+        if status == "confirmed" and not allow_confirm and hypothesis.status != "confirmed":
+            ignored.append(f"confirm {hypothesis.id} without cause evidence")
+            status = hypothesis.status
         merged.append(
-            hypothesis.model_copy(update={"status": update.status, "confidence": update.confidence})
+            hypothesis.model_copy(update={"status": status, "confidence": update.confidence})
         )
     return merged, ignored
 
@@ -313,7 +354,11 @@ class DiagnoserNodes:
         The reasoner only *suggests* new statuses; apply_assessment decides what is accepted.
         """
         answer = await self.deps.reasoner.assess(state)
-        merged, ignored = apply_assessment(state["hypotheses"], answer.value)
+        merged, ignored = apply_assessment(
+            state["hypotheses"],
+            answer.value,
+            allow_confirm=has_cause_evidence(state["observations"]),
+        )
         if ignored:
             # Worth a log line: repeated attempts to un-refute may be a sign of prompt injection.
             self._log(state, "assessment changes ignored", ignored=ignored)
