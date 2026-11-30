@@ -31,6 +31,7 @@ from diagnoser.wiring import (
     DEV_TOKEN_ENV,
     StartupError,
     build_deps_from_settings,
+    build_reasoner,
     create_app_from_settings,
     startup_problems,
 )
@@ -122,6 +123,23 @@ def test_unsafe_or_incomplete_config_is_refused(over, env, expected):
 def test_a_local_llm_needs_no_openai_key():
     s = settings(openai_api_key=None, llm_base_url="http://localhost:11434/v1")
     assert startup_problems(s, ENV) == []
+
+
+def test_build_reasoner_takes_every_limit_from_settings():
+    # The harness (--agent diagnoser) and build_deps_from_settings both use build_reasoner, so
+    # they can't drift: on #22 + #24 the harness's own copy ignored LLM_MAX_OUTPUT_TOKENS.
+    s = settings(
+        max_hypotheses=2,
+        max_iterations=7,
+        max_tool_calls=9,
+        max_replans=1,
+        llm_max_output_tokens=8192,
+    )
+    r = build_reasoner(s, chat=None, policy=None)  # type: ignore[arg-type]  (not called here)
+    assert r._max_hypotheses == 2 and r._max_output_tokens == 8192
+    assert r._limits == {"max_iterations": 7, "max_tool_calls": 9, "max_replans": 1}
+    built = build_deps_from_settings(s, env=ENV).deps.reasoner
+    assert (built._max_output_tokens, built._limits) == (r._max_output_tokens, r._limits)
 
 
 def test_built_reasoner_uses_the_configured_limits():
