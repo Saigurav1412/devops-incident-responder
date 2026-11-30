@@ -178,6 +178,10 @@ async def run_episode(
             log.error("reset after episode failed", extra=ctx)
 
 
+# memory_scope values (recorded in every episode's config for agents with memory).
+MEMORY_SCOPES = ("repeat", "run")
+
+
 async def run_suite(
     faults: list[Fault],
     agent: Agent,
@@ -198,7 +202,15 @@ async def run_suite(
     n = 0
     # Repeat-major order (all faults once, then all again) spreads repeats over time, so a slow
     # drift in the machine doesn't land on one fault's three runs.
+    scope = config.get("memory_scope")
+    if scope not in (None, *MEMORY_SCOPES):
+        raise ValueError(f"memory_scope must be one of {MEMORY_SCOPES}, got {scope!r}")
     for repeat in range(1, runs + 1):
+        # memory_scope=repeat: each repeat starts with empty memory, so the memory ablation
+        # measures repeat_of pairs, not a fault recalling its own earlier repeat
+        # (DiagnoserAgent.new_repeat). memory_scope=run keeps one memory for the whole run.
+        if scope == "repeat" and hasattr(agent, "new_repeat"):
+            agent.new_repeat()
         for fault in faults:
             n += 1
             result = await run_episode(
@@ -400,6 +412,9 @@ def main(argv: list[str] | None = None) -> int:
     faults = load_faults(args.faults)
     agent = build_agent(args.agent, price_in=args.price_in, price_out=args.price_out)
     config = parse_config(args.config)
+    if hasattr(agent, "new_repeat"):
+        # Agents with memory: say which scope every number was measured with (default: repeat).
+        config.setdefault("memory_scope", "repeat")
     if args.agent == "diagnoser":
         from config import get_settings
 

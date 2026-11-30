@@ -344,3 +344,71 @@ def test_the_record_carries_remediations_applied():
             return AgentReport(outcome="escalated", remediations_applied=3)
 
     assert episode(Reports(), FakeOps()).record.remediations_applied == 3
+
+
+# --- memory_scope (Om, 2026-11-29, from Sai's #25 review) ---------------------------------------
+
+
+class MemoryAgent(FixingAgent):
+    """A FixingAgent with the DiagnoserAgent's new_repeat hook, recording when it's called."""
+
+    def __init__(self, ops):
+        super().__init__(ops)
+        self.events: list[str] = []
+
+    def new_repeat(self):
+        self.events.append("new_repeat")
+
+    async def handle(self, alert, fault, config):
+        self.events.append(fault.id)
+        return await super().handle(alert, fault, config)
+
+
+def _suite(agent, ops, tmp_path, config, runs=3):
+    return asyncio.run(
+        run_suite(
+            FAULTS[:2],
+            agent,
+            ops,
+            runs=runs,
+            out_dir=tmp_path,
+            run_id="r1",
+            config=config,
+            timing=FAST,
+            progress=lambda _: None,
+        )
+    )
+
+
+def test_memory_scope_repeat_empties_memory_before_every_repeat(tmp_path):
+    ops = FakeOps()
+    agent = MemoryAgent(ops)
+    _suite(agent, ops, tmp_path, {"memory_scope": "repeat"})
+    a, b = FAULTS[0].id, FAULTS[1].id
+    assert agent.events == ["new_repeat", a, b] * 3  # before r1, r2 and r3; never mid-repeat
+
+
+def test_memory_scope_run_keeps_one_memory(tmp_path):
+    ops = FakeOps()
+    agent = MemoryAgent(ops)
+    _suite(agent, ops, tmp_path, {"memory_scope": "run"})
+    assert "new_repeat" not in agent.events
+
+
+def test_memory_scope_is_validated(tmp_path):
+    with pytest.raises(ValueError, match="memory_scope"):
+        _suite(MemoryAgent(FakeOps()), FakeOps(), tmp_path, {"memory_scope": "fault"})
+
+
+def test_main_records_memory_scope_for_agents_with_memory(tmp_path, monkeypatch):
+    # The default is recorded with every episode, so a number says which scope it came from.
+    import evals.harness as h
+
+    ops = FakeOps()
+    monkeypatch.setattr(h, "build_agent", lambda name, **_: MemoryAgent(ops))
+    monkeypatch.setattr(h, "ScriptFaultOps", lambda **_: ops)
+    monkeypatch.setattr(h, "_health_url", lambda: "http://127.0.0.1:8088/health")
+    h.main(["--agent", "diagnoser-scripted", "--faults", FAULT.id, "--out", str(tmp_path)])
+    (episodes,) = tmp_path.glob("*/*/episodes.jsonl")
+    rec = EpisodeRecord.model_validate_json(episodes.read_text().splitlines()[0])
+    assert rec.config["memory_scope"] == "repeat"

@@ -52,6 +52,13 @@ couldn't tell faults apart. Now the key differs per fault, but some different fa
 byte-identical alert (the groups are listed in `faults/README.md`). So `memory=true` vs
 `memory=false` from before and after the change measure different things.
 
+**Memory per repeat** (DECISIONS 2026-11-29). By default each repeat starts with empty memory
+(`memory_scope=repeat`, recorded in every episode's config). So with memory on, a fault can only
+recall *other* faults from the same repeat, and the `repeat_of` pairs (`-01` runs before `-02`)
+are measured once per repeat. `--config memory_scope=run` keeps one memory for the whole run. From
+r2 on, every fault can then recall its own earlier incident, which measures something else:
+recalling the same incident, not a related one.
+
 ## Episode rules (why the numbers are honest)
 
 1. **The fault must be real.** Each `inject.sh` ends with `confirm ...`, which checks its own fault

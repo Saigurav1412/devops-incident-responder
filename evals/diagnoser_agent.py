@@ -239,7 +239,8 @@ class DiagnoserAgent:
         self.executor = executor  # one A2A client for the whole run (fetches the card once)
         self.reasoner_factory = reasoner_factory
         # Shared across episodes on purpose: memory is what's supposed to help on repeats.
-        # The `memory=false` ablation gets a fresh, empty store every episode instead.
+        # The `memory=false` ablation gets a fresh, empty store every episode instead, and with
+        # memory_scope=repeat (the default) the harness calls new_repeat() between repeats.
         # `is None`, not `or`: an empty InMemoryIncidentMemory has __len__ == 0, so it is falsy,
         # and `memory or ...` would silently swap the caller's store for a new one.
         self.memory = memory if memory is not None else InMemoryIncidentMemory()
@@ -250,6 +251,17 @@ class DiagnoserAgent:
         self.price_in_per_mtok = price_in_per_mtok
         self.price_out_per_mtok = price_out_per_mtok
         self.wall_clock = wall_clock
+
+    def new_repeat(self) -> None:
+        """Start a repeat with empty memory (memory_scope=repeat, the harness's default).
+
+        WHY (decided by Om, 2026-11-29, from Sai's #25 review): with one memory for the whole
+        run, from r2 on every fault can recall its own r1 incident (an identical alert), so
+        "memory on" helps every fault and hides the effect the ablation is for: a `repeat_of`
+        fault recalling its EARLIER, different fault. Fault order is alphabetical, so each
+        `-01` runs before its `-02` within a repeat, and every repeat measures the pairs again.
+        """
+        self.memory = InMemoryIncidentMemory()
 
     async def handle(self, alert: Alert, fault: Fault, config: dict) -> AgentReport:
         # Ablation switches (INTERFACES §5), recorded with every episode by the harness:

@@ -520,7 +520,8 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
 - `alert_summary` (0.5): exactly what the agent was told (`Alert.summary`): `ALERT_BASE` plus the
   monitor's probe, one line, printable characters only, ≤ 300 chars of probe. Untrusted (it holds
   the target app's response body). Records from before 0.5 have `null`.
-- `config` (0.5: values may be floats): the ablation switches, plus for LLM runs `llm_model`,
+- `config` (0.5: values may be floats): the ablation switches (`memory`, `max_hypotheses`, and for
+  agents with memory `memory_scope` = `repeat` (default: empty memory per repeat) or `run`), plus for LLM runs `llm_model`,
   `llm_base_url`, `price_in_per_mtok`, `price_out_per_mtok`.
 - Episodes whose reset or inject failed, or whose fault didn't take (each `inject.sh` ends with a
   `confirm` of its own fault, and the oracle must fail), are written to `invalid.jsonl` and excluded.
