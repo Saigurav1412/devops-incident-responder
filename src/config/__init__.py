@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # OpenAI API. Set it to use another OpenAI-compatible server (e.g. a local Ollama at
     # http://localhost:11434/v1) with no code change (DECISIONS: LLM row).
     llm_base_url: str = ""
+    # The key sent to LLM_BASE_URL (when set). OPENAI_API_KEY is never sent there: a wrong base
+    # URL must not receive the OpenAI key (Om's review on #19). Empty = a placeholder is sent
+    # (local servers like Ollama need no key).
+    llm_api_key: SecretStr | None = None
     # Per-call timeout and the SDK's own retry count for transient errors (429, 5xx, network).
     # The reasoner itself never retries a provider error (it applies its safe default instead).
     llm_timeout_s: float = Field(default=60.0, ge=5.0, le=600.0)

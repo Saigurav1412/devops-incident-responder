@@ -132,8 +132,12 @@ rather than store a `verified` record for a fix that didn't run.
   chat-completions API via the `openai` SDK; `LLM_BASE_URL` empty = OpenAI. Sends
   `response_format=json_schema` with `strict: true` (schema made strict by `strict_schema()`: every
   object `additionalProperties: false` and all properties `required`; identical to the SDK's own rules,
-  checked by a test) and `max_completion_tokens`; no `temperature`. A 400 gets one retry with
-  `json_object`. Errors become `ChatModelError("<status> <ErrorType>")` (no key, prompt or body).
+  checked by a test) and `max_completion_tokens`; no `temperature`. A 400 **about `response_format`**
+  (its `param`, `code` or message names `response_format`/`json_schema`/structured output) gets one
+  retry with `json_object`, and once that works the instance uses `json_object` for every later call;
+  any other 400 (context too long, a bad parameter) is reported at once. **Keys:** `OPENAI_API_KEY`
+  is sent only to OpenAI (`LLM_BASE_URL` empty); a custom `LLM_BASE_URL` gets `LLM_API_KEY`, or the
+  placeholder `not-needed` when that's empty, never the OpenAI key. Errors become `ChatModelError("<status> <ErrorType>")` (no key, prompt or body).
   A refusal or empty answer is an error. Missing `usage` counts 0 tokens.
 - The policy summaries are cached for the diagnoser's process lifetime. **Deploy note:** after an
   executor redeploy that changes `allowlist.yaml` / `remediation.yaml`, restart the diagnoser too
@@ -547,7 +551,8 @@ Output: `evals/results/<date>/<run_id>/{episodes.jsonl, invalid.jsonl, summary.j
 
 | Var | Used by | Notes |
 |---|---|---|
-| `OPENAI_API_KEY`, `LLM_MODEL` | diagnoser | model name never hard-coded; key may be empty when `LLM_BASE_URL` is set (local servers) |
+| `OPENAI_API_KEY`, `LLM_MODEL` | diagnoser | model name never hard-coded; the key is sent only to OpenAI (`LLM_BASE_URL` empty) and may be empty when `LLM_BASE_URL` is set |
+| `LLM_API_KEY` | diagnoser | key for a custom `LLM_BASE_URL` (another provider); empty = placeholder `not-needed` (local servers). `OPENAI_API_KEY` is never sent to `LLM_BASE_URL` |
 | `LLM_MAX_OUTPUT_TOKENS` | diagnoser | per-call output limit (default 4096); for thinking models it includes the reasoning. A cut-off reply is `ChatModelError("output_limit: …")` (our limit) or `("context_window: …")` (the server's window is full), and its tokens still count |
 | `LLM_BASE_URL`, `LLM_TIMEOUT_S`, `LLM_MAX_RETRIES` | diagnoser | OpenAI-compatible endpoint (empty = OpenAI); per-call timeout (60); SDK retries for 429/5xx/network (2) |
 | `EMBEDDING_MODEL` | diagnoser | |
