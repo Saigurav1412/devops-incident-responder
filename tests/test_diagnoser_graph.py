@@ -888,6 +888,50 @@ def test_without_evidence_a_confirm_is_ignored_but_refutes_still_apply():
     assert ignored == ["confirm h1 without cause evidence"]
 
 
+def test_evidence_from_before_a_failed_fix_does_not_count_after_the_replan():
+    # Om's probe on #24, which is live run 2's api-then-proxy pattern: round 1 runs `docker ps -a`,
+    # confirms "api is down", restarts api; the health check fails, the graph replans; round 2
+    # only curls and confirms "proxy is down". The fix changed the system, so what was seen
+    # before it is stale: round 2's confirm must wait for a new non-curl diagnostic.
+    curl_fail = CommandResult(exit_code=22, stdout="", stderr="503", truncated=False, duration_ms=1)
+    executor = FakeExecutorClient(
+        diagnose_results={tuple(CURL_HEALTH): curl_fail}, health=[False, True], clock=FakeClock()
+    )
+    reasoner = ScriptedReasoner(
+        plans=[[hyp("api is down")], [hyp("proxy is down")]],
+        commands=[EVIDENCE_ARGV, CURL_HEALTH, EVIDENCE_ARGV],
+        assessments=[
+            [hyp("api is down", "confirmed")],
+            [hyp("api is down", "refuted"), hyp("proxy is down", "confirmed", "h2")],
+            [hyp("api is down", "refuted"), hyp("proxy is down", "confirmed", "h2")],
+        ],
+        proposals=[
+            FixProposal("restart_service", {"service": "api"}, "api"),
+            FixProposal("restart_service", {"service": "proxy"}, "proxy"),
+        ],
+    )
+    graph, paused = start(make_deps(reasoner, executor=executor))
+    second_pause = decide(graph, paused["__interrupt__"][0].value["proposed"]["action_id"])
+
+    assert second_pause["__interrupt__"][0].value["proposed"]["params"] == {"service": "proxy"}
+    observations = second_pause["observations"]
+    fix_at = max(i for i, o in enumerate(observations) if o.skill == "remediate")
+    after_fix = [o.request.command for o in observations[fix_at + 1 :] if o.skill == "diagnose"]
+    # check_health's own curl, the agent's curl (its confirm ignored), THEN a real diagnostic.
+    assert after_fix[-1] == EVIDENCE_ARGV, after_fix
+    assert sum(1 for c in after_fix if c == EVIDENCE_ARGV) == 1
+
+
+@pytest.mark.parametrize("argv", [["uptime"], ["df", "-h"], ["free", "-m"]])
+def test_host_level_commands_are_not_cause_evidence(argv):
+    # Om's review on #24: they describe the host, not which service failed, so a model could
+    # satisfy the guard with `uptime` and still confirm from the health curl.
+    from diagnoser.nodes import has_cause_evidence
+
+    assert not has_cause_evidence([_diag(argv)])
+    assert has_cause_evidence([_diag(argv), _diag(EVIDENCE_ARGV)])
+
+
 def test_graph_keeps_diagnosing_until_there_is_cause_evidence():
     # The model confirms every time; the first diagnostic is only a curl (like live run 2).
     ok = CommandResult(exit_code=22, stdout="", stderr="503", truncated=False, duration_ms=1)

@@ -85,10 +85,14 @@ with `"redacted"` in `approval` and in the stored `RemediateRequest` observation
 existing ids change; a refuted hypothesis stays refuted; unknown ids, reworded statements and omitted
 hypotheses are ignored (omitted = unchanged). **No confirmation without cause evidence:** a `confirmed`
 is ignored (logged as `confirm <id> without cause evidence`, status kept) until at least one *completed*
-diagnostic that isn't a `curl` has run (`nodes.has_cause_evidence`). The health curl only repeats the
-alert's symptom; in the first live LLM runs (2026-11-27) the model confirmed from it and restarted the
-wrong service. Its 503 body (kept since `--fail-with-body`) names the failing dependency, not the cause,
-so it still doesn't count: it's a hint for which container to inspect next.
+diagnostic **since the last remediation** has run whose program isn't in `nodes.NOT_CAUSE_EVIDENCE`
+(`curl`, `uptime`, `df`, `free`) (`nodes.has_cause_evidence`). The health curl only repeats the alert's
+symptom, and the host-level commands can't say which service failed; in the first live LLM runs
+(2026-11-27) the model confirmed from the curl and restarted the wrong service. A fix changes the system,
+so evidence from before it is stale: each replan after a failed fix needs a fresh diagnostic (Om's probe
+on #24 reproduced live run 2's api-then-proxy restarts without one). The 503 body (kept since
+`--fail-with-body`) names the failing dependency, not the cause, so it still doesn't count: it's a hint
+for which container to inspect next.
 
 `check_health` sends one fixed `DiagnoseRequest` built by code, `["curl", "-sS", "--fail-with-body",
 "--max-time", "5", HEALTH_URL]`, through the normal `diagnose` skill and records each curl as an

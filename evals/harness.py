@@ -328,16 +328,13 @@ def build_diagnoser_agent(name: str, *, price_in: float = 0.0, price_out: float 
     else:
         from diagnoser.openai_chat import chat_model_from_settings
         from diagnoser.reasoner import LLMReasoner
+        from diagnoser.wiring import build_reasoner
 
         chat = chat_model_from_settings(settings)  # raises if LLM_MODEL / the key is missing
-        reasoner = LLMReasoner(
-            chat,
-            executor,  # the Agent Card supplies the policy text, as in diagnoser/wiring.py
-            max_hypotheses=settings.max_hypotheses,
-            max_iterations=settings.max_iterations,
-            max_tool_calls=settings.max_tool_calls,
-            max_replans=settings.max_replans,
-        )
+        # The same builder `python -m diagnoser` uses, so the eval measures the configured
+        # diagnoser (Sai's #22 review: a copy here ignored LLM_MAX_OUTPUT_TOKENS). The Agent Card
+        # supplies the policy text.
+        reasoner = build_reasoner(settings, chat, executor)
 
         def factory(_fault: Fault) -> LLMReasoner:
             return reasoner  # the fault (and its answer) never reaches the LLM agent
