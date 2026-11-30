@@ -71,6 +71,15 @@ def proxy():
         )
         started.set()
         loop.run_forever()
+        # Clean shutdown, so `-W error` sees no unclosed sockets or loop (Sai's #30 nit).
+        box["server"].close()
+        loop.run_until_complete(box["server"].wait_closed())
+        pending = asyncio.all_tasks(loop)
+        for task in pending:
+            task.cancel()
+        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.close()
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
@@ -84,9 +93,9 @@ def proxy():
         if uid.isdigit() and uid != "0":
             os.chown(PROXY_SOCKET, int(uid), int(gid or uid))
     yield
-    loop.call_soon_threadsafe(box["server"].close)
     loop.call_soon_threadsafe(loop.stop)
-    t.join(5)
+    t.join(10)
+    assert not t.is_alive(), "proxy thread didn't stop"
 
 
 RUNNER = CommandRunner(CommandValidator(), sandbox=SANDBOX)

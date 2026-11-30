@@ -32,9 +32,9 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
-from security.allowlist import Policy
+from security.allowlist import CommandValidator, Policy
 
 MAX_BODY_BYTES = 64 * 1024  # an exec-create body is a few hundred bytes
 
@@ -63,14 +63,22 @@ def _allow(rule_id: str) -> ApiDecision:
     return ApiDecision(True, rule_id, "allowed")
 
 
-def _flag(query: dict[str, list[str]], name: str) -> str | None:
-    values = query.get(name)
-    return values[-1].lower() if values else None
+def _daemon_true(value: str) -> bool:
+    """A query boolean as dockerd reads it (httputils.BoolValue): false only for "", "0", "no",
+    "false" and "none", lowercased and trimmed; anything else (yes, on, 2...) is TRUE.
+
+    WHY: the first version treated only 1/true as true, so `follow=yes` streamed past it
+    (Sai's probe on #30). Never invent our own reading of the daemon's input.
+    """
+    return value.strip().lower() not in ("", "0", "no", "false", "none")
 
 
 class DockerApiPolicy:
     def __init__(self, policy: Policy) -> None:
         self.containers = frozenset(policy.containers)
+        # Exec ARGUMENTS get the validator's own per-program rules (redis-cli subcommands,
+        # pg_isready flags, nginx -t/-T), so both layers enforce the same allowlist.yaml.
+        self.validator = CommandValidator(policy)
         # Programs `docker exec` may start, per container (allowlist.yaml `exec:`).
         self.exec_programs = {c: frozenset(p.names()) for c, p in policy.exec.items()}
 
@@ -103,7 +111,14 @@ class DockerApiPolicy:
             return _deny("api.path", "path has characters or segments the proxy doesn't accept")
         if len(body) > MAX_BODY_BYTES:
             return _deny("api.body", "request body too large")
-        query = parse_qs(parts.query, keep_blank_values=True)
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            # dockerd reads the FIRST value of a repeated key; rather than copy that rule for
+            # every endpoint, refuse repeats: the docker CLI never sends one (Sai's probe on #30:
+            # `follow=1&follow=0` streamed).
+            return _deny("api.query", "a query key is repeated")
+        query = dict(pairs)
         seg = path.strip("/").split("/")
         if len(seg) == 3 and seg[0] == "containers" and aliases and seg[1] in aliases:
             seg = [seg[0], aliases[seg[1]], seg[2]]
@@ -116,7 +131,7 @@ class DockerApiPolicy:
 
     # -- reads --------------------------------------------------------------------------------
 
-    def _read(self, seg: list[str], query: dict[str, list[str]]) -> ApiDecision:
+    def _read(self, seg: list[str], query: dict[str, str]) -> ApiDecision:
         if seg in (["_ping"], ["version"]):
             return _allow("api.ping")
         if seg == ["containers", "json"]:
@@ -130,11 +145,13 @@ class DockerApiPolicy:
             if what == "logs":
                 # The validator already refuses -f; a follow stream would hold the diagnostic
                 # open until its timeout, so refuse it here too.
-                if _flag(query, "follow") in ("1", "true"):
+                if _daemon_true(query.get("follow", "")):
                     return _deny("api.logs.follow", "following logs is not allowed")
                 return _allow("api.containers.logs")
             if what == "stats":
-                if _flag(query, "stream") not in ("0", "false"):
+                # dockerd streams stats unless `stream` is present AND false (BoolValueOrDefault
+                # with a default of true), so a missing key means a stream.
+                if "stream" not in query or _daemon_true(query["stream"]):
                     return _deny("api.stats.stream", "stats must be one-shot (stream=0)")
                 return _allow("api.containers.stats")
             return _deny("api.endpoint", f"GET /containers/<c>/{what} is not allowed")
@@ -183,4 +200,9 @@ class DockerApiPolicy:
             return _deny("api.exec.env", "exec with extra environment is not allowed")
         if spec.get("WorkingDir"):
             return _deny("api.exec.workdir", "exec with a working directory is not allowed")
+        # The arguments: what the validator would decide for this exact exec. Cmd[0] alone let
+        # `nginx -s stop`, `redis-cli SHUTDOWN` and `pg_isready -h x` through (Sai's probe).
+        decision = self.validator.check(["docker", "exec", container, *cmd])
+        if not decision.allowed:
+            return _deny("api.exec.args", f"{decision.rule_id}: {decision.reason}")
         return _allow("api.exec.create")

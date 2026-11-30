@@ -15,12 +15,14 @@ HOW:  one request per client connection, parsed just enough to decide:
         1. read the request head (≤ 16 KiB) and a Content-Length body (≤ 64 KiB). Chunked
            request bodies are refused: the docker CLI sends Content-Length for its JSON bodies.
         2. decide. Denied -> 403, close; nothing reaches the daemon.
-        3. allowed, normal request: forward it with `Connection: close`, copy the response back,
-           close. Anything else the client sends on that connection is NOT forwarded: a second,
+        3. allowed, normal request: forward it with `Connection: close` (the client's Upgrade and
+           other hop-by-hop headers dropped), copy the response back until it ends or the client
+           goes away, close. Anything else the client sends is read and DISCARDED: a second,
            pipelined request must not ride an approved one past the filter.
-        4. allowed upgrade (POST /exec/<id>/start: the CLI asks for a raw stream): forward, then
-           copy bytes both ways until either side closes. That stream is the exec's stdin and
-           output; stdin is off (the policy refuses AttachStdin), so client bytes are ignored.
+        4. allowed exec start (POST /exec/<id>/start, the only endpoint that may upgrade): forward
+           with `Connection: Upgrade`; only if the daemon answers 101, copy bytes both ways until
+           both sides end. That stream is the exec's stdin and output; stdin is off (the policy
+           refuses AttachStdin). Any other answer is relayed as a normal response.
       The listen socket is created with mode 0600: only the executor's user may connect.
 """
 
@@ -56,6 +58,10 @@ def _parse_head(head: bytes) -> tuple[str, str, str, list[tuple[str, str]]]:
     except UnicodeDecodeError as exc:  # latin-1 decodes any byte; kept for clarity
         raise _BadRequest(400, "api.http", "undecodable request head") from exc
     lines = text.split("\r\n")
+    if any("\r" in line or "\n" in line for line in lines):
+        # A bare CR or LF is a line break to some parsers (Go's accepts bare LF), not to ours:
+        # one header to us could be two to the daemon. Refuse rather than guess (Sai's nit).
+        raise _BadRequest(400, "api.http", "bare CR or LF in the request head")
     parts = lines[0].split(" ")
     if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
         raise _BadRequest(400, "api.http", "malformed request line")
@@ -100,6 +106,53 @@ def _dechunk(data: bytes) -> bytes:
     return bytes(out)
 
 
+def _wants_upgrade(headers: list[tuple[str, str]]) -> bool:
+    connection = (_header(headers, "connection") or "").lower()
+    return "upgrade" in connection and _header(headers, "upgrade") is not None
+
+
+_HOP_BY_HOP = frozenset(
+    {"connection", "keep-alive", "upgrade", "proxy-connection", "te", "trailer"}
+)
+
+
+def _forward_head(method, target, version, headers, upgrade: bool) -> bytes:
+    """The head sent to the daemon: the client's end-to-end headers, plus a Connection header we
+    choose. `close` for everything but an honoured exec-start upgrade, so the daemon reads
+    exactly one request on this connection."""
+    kept = [(k, v) for k, v in headers if k.lower() not in _HOP_BY_HOP]
+    if upgrade:
+        kept += [("Connection", "Upgrade"), ("Upgrade", _header(headers, "upgrade") or "tcp")]
+    else:
+        kept.append(("Connection", "close"))
+    head = f"{method} {target} {version}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in kept)
+    return head.encode("latin-1") + b"\r\n"
+
+
+async def _drain_client(reader: asyncio.StreamReader) -> None:
+    """Read and DISCARD what the client sends after its request, until it closes.
+
+    Never forwarded (one request per connection). Its only job is to notice that the client is
+    gone, so an idle response stream (logs on a quiet container) doesn't hold a proxy task and
+    a daemon connection forever (Sai's side finding on #30).
+    """
+    with contextlib.suppress(ConnectionError, asyncio.IncompleteReadError):
+        while await reader.read(65536):
+            pass
+
+
+async def _relay_response(client_r, client_w, up_r) -> None:
+    """Copy the daemon's response to the client until it ends OR the client goes away."""
+    tasks = [
+        asyncio.ensure_future(_copy(up_r, client_w)),
+        asyncio.ensure_future(_drain_client(client_r)),
+    ]
+    _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+
+
 async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         while chunk := await reader.read(65536):
@@ -131,7 +184,7 @@ class SocketProxy:
 
     async def _handle(self, client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
         try:
-            head, body, method, target, headers, upgrade = await asyncio.wait_for(
+            method, target, version, headers, body = await asyncio.wait_for(
                 self._read_request(client_r), READ_TIMEOUT_S
             )
         except _BadRequest as exc:
@@ -157,14 +210,20 @@ class SocketProxy:
             return
         log.info("docker api request allowed", extra=ctx)
 
+        # An upgrade (a raw two-way stream after the response) is honoured ONLY for exec start,
+        # the one endpoint that needs it. On any other request the client's Upgrade is dropped
+        # and the daemon is told Connection: close: dockerd answers a normal request normally
+        # and keeps reading, so a forwarded upgrade let a second, unchecked request through
+        # (Sai's probe on #30: GET /_ping + Upgrade, then GET /info pipelined -> 200, 200).
+        upgrade = decision.rule_id == "api.exec.start" and _wants_upgrade(headers)
         up_r, up_w = await asyncio.open_unix_connection(self.upstream)
         try:
-            up_w.write(head + body)
+            up_w.write(_forward_head(method, target, version, headers, upgrade) + body)
             await up_w.drain()
             if upgrade:
-                await asyncio.gather(_copy(up_r, client_w), _copy(client_r, up_w))
+                await self._relay_upgrade(client_r, client_w, up_r, up_w)
             else:
-                await _copy(up_r, client_w)  # client -> upstream is NOT copied (see step 3)
+                await _relay_response(client_r, client_w, up_r)
         finally:
             with contextlib.suppress(Exception):
                 up_w.close()
@@ -204,6 +263,27 @@ class SocketProxy:
         self._names[ref] = name
         return name
 
+    async def _relay_upgrade(self, client_r, client_w, up_r, up_w) -> None:
+        """Exec start: relay the daemon's response head; stream both ways only after a 101.
+
+        A refused start (404 unknown exec, 409 not running...) is an ordinary response on a
+        connection the daemon keeps open, so it's relayed like one, and nothing more from the
+        client reaches the daemon.
+        """
+        try:
+            resp_head = await asyncio.wait_for(up_r.readuntil(b"\r\n\r\n"), READ_TIMEOUT_S)
+        except (TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            return
+        client_w.write(resp_head)
+        await client_w.drain()
+        if not resp_head.startswith(b"HTTP/1.1 101"):
+            await _relay_response(client_r, client_w, up_r)
+            return
+        # Both directions until BOTH end: the docker CLI half-closes its side once it has no
+        # stdin, and the exec's output must still come back after that. The exec itself is
+        # bounded by the runner's timeout (and the sandbox's `timeout -s KILL`).
+        await asyncio.gather(_copy(up_r, client_w), _copy(client_r, up_w))
+
     async def _read_request(self, reader: asyncio.StreamReader):
         try:
             raw = await reader.readuntil(b"\r\n\r\n")
@@ -219,14 +299,7 @@ class SocketProxy:
         if length > MAX_BODY_BYTES:
             raise _BadRequest(413, "api.body", "request body too large")
         body = await reader.readexactly(length) if length else b""
-
-        connection = (_header(headers, "connection") or "").lower()
-        upgrade = "upgrade" in connection and _header(headers, "upgrade") is not None
-        # Rebuild the head: keep the client's headers except Connection, which we set.
-        kept = [(k, v) for k, v in headers if k.lower() not in ("connection", "keep-alive")]
-        kept.append(("Connection", "Upgrade" if upgrade else "close"))
-        new_head = f"{method} {target} {version}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in kept)
-        return new_head.encode("latin-1") + b"\r\n", body, method, target, headers, upgrade
+        return method, target, version, headers, body
 
 
 async def serve(listen: Path, upstream: str, policy: DockerApiPolicy) -> asyncio.base_events.Server:

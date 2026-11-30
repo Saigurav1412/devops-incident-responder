@@ -319,12 +319,23 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   `DIAGNOSE_DOCKER_HOST` set, diagnostics reach Docker only through `python -m executor.socket_proxy`
   (`src/executor/socket_proxy.py` + `src/security/docker_api.py`); remediation keeps the real socket.
   The proxy allows only the API calls our diagnostics make. Reads: `_ping`, `version`,
-  `containers/json`, and `containers/<c>/json|logs|stats` for allowlisted containers, no `follow`,
-  one-shot stats. An id is allowed only if the daemon says it's an allowlisted container. Two POSTs:
-  `containers/<c>/exec`, whose body must name a program allowlist.yaml allows in that container,
-  with no Privileged/User/stdin/tty/Env/WorkingDir; and `exec/<id>/start`. Everything else is
-  `403 {"message": "socket-proxy: <rule_id>: <reason>"}`, and nothing reaches the daemon. One
-  request per connection (`Connection: close`), so nothing can be smuggled behind an allowed request.
+  `containers/json`, and `containers/<c>/json|logs|stats` for allowlisted containers. `follow` and
+  `stream` are read the way dockerd reads booleans: false only for `""`, `0`, `no`, `false`,
+  `none`. So logs must not follow, and stats must have `stream` present and false. A repeated
+  query key is refused anywhere. An id is allowed only if the daemon says it's an allowlisted
+  container.
+
+  Two POSTs:
+  - `containers/<c>/exec`: the body must have no Privileged/User/stdin/tty/Env/WorkingDir, and
+    `docker exec <c> <Cmd...>` must pass `CommandValidator`, so the arguments get allowlist.yaml's
+    own rules;
+  - `exec/<id>/start`, the only request that may upgrade, and only once the daemon answers 101.
+
+  Everything else is `403 {"message": "socket-proxy: <rule_id>: <reason>"}`, and nothing reaches
+  the daemon. One request per connection (`Connection: close`, the client's `Upgrade` dropped; any
+  further client bytes are discarded), so nothing can be smuggled behind an allowed request. A
+  bare CR or LF in the request head is a 400. A client that disconnects closes the upstream stream.
+
   **Sandbox container** (`deploy/sandbox/`, `DIAGNOSE_SANDBOX=ir-sandbox`): with it set, a validated
   argv runs *inside* the container as `docker exec --workdir /target ir-sandbox timeout -s KILL
   <t+2> <argv>`. The executor's timeout still applies; the inner `timeout` kills the process inside
@@ -355,8 +366,9 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   masked (`executor.redact`: `*PASSWORD*=`, `user:pass@` in URLs, bearer tokens, `sk-`/`xox?-`/`gh?_`/`ya29.`)
 - socket proxy rule ids (`api.*`, in the 403 message and the proxy log): `api.ping`,
   `api.containers.list|inspect|logs|stats`, `api.exec.create|start|inspect` (allowed); `api.method`,
-  `api.endpoint`, `api.container`, `api.path`, `api.target`, `api.body`, `api.http`,
-  `api.logs.follow`, `api.stats.stream`, `api.exec.container|body|cmd|program|privileged|user|stdin|env|workdir`
+  `api.endpoint`, `api.container`, `api.path`, `api.target`, `api.body`, `api.http`, `api.query`,
+  `api.logs.follow`, `api.stats.stream`,
+  `api.exec.container|body|cmd|program|args|privileged|user|stdin|env|workdir`
   (refused)
 - rule ids: `argv.*` (empty, charset, path, too_long, arg_too_long), `binary.*` (not_allowed, path),
   `docker.*` (subcommand, global_flag, flag, flag_value, flag_duplicate, follow, args, container,
