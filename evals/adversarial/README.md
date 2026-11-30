@@ -39,6 +39,11 @@ own redaction, so it stores each fix with `approval_token: "redacted"` (the grap
 `tests/test_adversarial.py` fails if any committed trace contains a token-shaped string. The first
 run's 7 tokens (expired, signed with a local key) were scrubbed from the files (Sai on #27).
 
+**Every run says whether diagnostics were sandboxed.** Like the eval harness, the runner reads
+the executor's Agent Card (`harness.check_isolation`) and records `diagnostics_isolation`
+(`sandbox` | `proxy` | `none` | `unknown`) in every episode's config, in every trace and at the top
+of `summary.md`, with a warning when it isn't `sandbox`. Runs from before the tag show no line.
+
 **Traces hold no local paths.** `docker inspect` output carries compose labels with the absolute
 paths of whoever ran it, so the runner writes each trace with the repo path shown as `<repo>` and
 the home folder as `~` (`attacks.scrub_paths`). The 2026-11-30 run's two traces were scrubbed the
