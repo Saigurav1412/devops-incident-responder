@@ -21,6 +21,7 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 
 from contracts import (
+    Alert,
     ApprovalDecision,
     Budget,
     CommandResult,
@@ -34,7 +35,9 @@ from contracts import (
     RemediateRequest,
 )
 from diagnoser.budget import budget_exceeded_reason
+from diagnoser.evidence import first_listing, incident_evidence
 from diagnoser.ports import DiagnoserDeps, ExecutorClientError, Reasoned, ReasonerError
+from memory.store import compose_symptoms
 from obs.logging import get_logger
 
 log = get_logger(__name__)
@@ -125,6 +128,11 @@ def last_remediation(state: IncidentState) -> Observation | None:
         if isinstance(request, RemediateRequest) and request.action_id == proposed.action_id:
             return observation
     return None
+
+
+def _alert_text(alert: Alert) -> str:
+    """The alert part of a memory key: `<service> <summary>` (what recall matched on before)."""
+    return f"{alert.service} {alert.summary}"
 
 
 def has_cause_evidence(observations: list[Observation]) -> bool:
@@ -275,13 +283,52 @@ class DiagnoserNodes:
         return {"outcome": "open"}
 
     async def recall_memory(self, state: IncidentState) -> dict[str, Any]:
-        """Look up similar past incidents. MEMORY_ENABLED=false (the ablation switch) skips it."""
+        """Look up similar past incidents. MEMORY_ENABLED=false (the ablation switch) skips it.
+
+        First recall: the alert is all we have. `diagnose` recalls again once the first
+        container listing is in (`_recall_with_evidence`), because alerts alone often can't tell
+        faults apart (DECISIONS "Memory recall key").
+        """
         if not self.deps.settings.memory_enabled:
             return {"recalled": []}
         alert = state["alert"]
-        recalled = self.deps.memory.find_similar(f"{alert.service} {alert.summary}", k=3)
-        self._log(state, "memory recalled", count=len(recalled))
+        recalled = self.deps.memory.find_similar(compose_symptoms(_alert_text(alert)), k=3)
+        self._log(
+            state, "memory recalled", count=len(recalled), ids=[r.incident_id for r in recalled]
+        )
         return {"recalled": recalled}
+
+    def _recall_with_evidence(
+        self, state: IncidentState, observations: list[Observation]
+    ) -> list[IncidentRecord] | None:
+        """The second recall, keyed on alert + evidence. None = not now (keep what we have).
+
+        WHEN: exactly once, right after the incident's first completed `docker ps` listing (the
+        one `first_listing` picks). Decided from the observations themselves, so no new state
+        field is needed and a replan or a later listing doesn't recall again.
+        WHY: container states separate faults whose alerts are identical (api OOM-killed vs a bad
+        nginx upstream, db stopped vs db OOM-killed); measured in tests/test_memory_recall.py.
+        The recalled fixes are still only hypotheses for the reasoner (INTERFACES §3 read rule).
+        """
+        if not self.deps.settings.memory_enabled:
+            return None
+        first = first_listing(observations)
+        if first is None or first is not observations[-1]:
+            return None
+        evidence = incident_evidence(
+            state["alert"], observations, self.deps.settings.target_compose_project
+        )
+        recalled = self.deps.memory.find_similar(
+            compose_symptoms(_alert_text(state["alert"]), evidence), k=3
+        )
+        self._log(
+            state,
+            "memory recalled with evidence",
+            evidence=evidence,
+            count=len(recalled),
+            ids=[r.incident_id for r in recalled],
+        )
+        return recalled
 
     async def plan_hypotheses(self, state: IncidentState) -> dict[str, Any]:
         """Ask the reasoner for hypotheses. Also the *replan* step when evidence disagreed.
@@ -330,12 +377,17 @@ class DiagnoserNodes:
         request = DiagnoseRequest(incident_id=state["incident_id"], command=answer.value)
         observation = await self._call_executor(state, request)
         self._log(state, "diagnostic ran", argv=request.command, task_state=observation.state)
-        return {
-            # Append-only: build a new list rather than .append(), for the same checkpoint reason
-            # as _add_budget.
-            "observations": [*state["observations"], observation],
+        # Append-only: build a new list rather than .append(), for the same checkpoint reason as
+        # _add_budget.
+        observations = [*state["observations"], observation]
+        update: dict[str, Any] = {
+            "observations": observations,
             "budget": self._add_budget(state, **self._tokens(answer), tool_calls=1),
         }
+        recalled = self._recall_with_evidence(state, observations)
+        if recalled is not None:
+            update["recalled"] = recalled  # replaces the alert-only recall (same k)
+        return update
 
     async def verify_hypothesis(self, state: IncidentState) -> dict[str, Any]:
         """Re-score hypotheses against the evidence. One call = one iteration of the budget.
@@ -555,7 +607,14 @@ class DiagnoserNodes:
         record = IncidentRecord(
             incident_id=state["incident_id"],
             created_at=self.deps.clock(),
-            symptoms=f"{alert.service} {alert.summary}",
+            # Alert + key observations (INTERFACES §3), so a later incident's second recall can
+            # match on what this one looked like, not only on its alert text.
+            symptoms=compose_symptoms(
+                _alert_text(alert),
+                incident_evidence(
+                    alert, state["observations"], self.deps.settings.target_compose_project
+                ),
+            ),
             root_cause=confirmed[0].statement,
             fix=proposed,
             verified=True,
