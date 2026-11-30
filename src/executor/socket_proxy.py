@@ -231,6 +231,9 @@ class SocketProxy:
 
 async def serve(listen: Path, upstream: str, policy: DockerApiPolicy) -> asyncio.base_events.Server:
     """Start the proxy on a fresh unix socket at `listen` (mode 0600). Returns the server."""
+    # The parent directory is what the sandbox container mounts (deploy/sandbox/), so it must
+    # exist; 0700, like the socket itself, is for the executor's user only.
+    listen.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with contextlib.suppress(FileNotFoundError):
         listen.unlink()  # a stale socket from a previous run
     proxy = SocketProxy(policy, upstream)

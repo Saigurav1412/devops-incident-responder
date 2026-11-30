@@ -1,0 +1,40 @@
+# The diagnostics sandbox container. Run from the repo root, after the socket proxy is up:
+#
+#   uv run python -m executor.socket_proxy --listen /tmp/ir-proxy/docker.sock &
+#   SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
+#   DIAGNOSE_SANDBOX=ir-sandbox uv run python -m executor ...
+#
+# What it can reach, and why each line is here (tests/test_sandbox.py checks the important ones):
+#   - Docker: only the proxy's socket, via a mounted DIRECTORY (a restarted proxy makes a new
+#     socket file; a single-file bind mount would keep pointing at the old one). The real
+#     /var/run/docker.sock is never mounted.
+#   - Files: target/runtime/ read-only at /target/runtime (what `cat runtime/...` reads), /tmp as
+#     a small tmpfs, and nothing else; the root filesystem is read-only.
+#   - Privileges: the executor's uid (not root), no capabilities, no privilege escalation,
+#     small pid and memory limits.
+#   - Network: the HOST's network, so the allowlisted `curl http://127.0.0.1:8088/health` means
+#     the same as outside. Trade-off: the network isn't narrowed; curl is still limited to that
+#     one URL by the validator, and nothing in here can open a socket any other way (no shell
+#     through the validator). A compose-network alternative needs a different health URL.
+name: ir-sandbox
+
+services:
+  sandbox:
+    build: .
+    image: ir-sandbox:local
+    container_name: ir-sandbox
+    user: "${SANDBOX_UID:-1000}:${SANDBOX_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    network_mode: host
+    environment:
+      DOCKER_HOST: unix:///run/ir/docker.sock
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ${PROXY_DIR:-/tmp/ir-proxy}:/run/ir
+      - ../../target/runtime:/target/runtime:ro
+    restart: unless-stopped

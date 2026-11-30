@@ -316,9 +316,15 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   with no Privileged/User/stdin/tty/Env/WorkingDir; and `exec/<id>/start`. Everything else is
   `403 {"message": "socket-proxy: <rule_id>: <reason>"}`, and nothing reaches the daemon. One
   request per connection (`Connection: close`), so nothing can be smuggled behind an allowed request.
-  **[open]:** the sandbox *container* (diagnostics as a user with no access to the real socket, and
-  the target's config mounted read-only) isn't built yet. Today the env (`DOCKER_HOST`) and the
-  validator (no docker global flags) keep diagnostics on the proxy.
+  **Sandbox container** (`deploy/sandbox/`, `DIAGNOSE_SANDBOX=ir-sandbox`): with it set, a validated
+  argv runs *inside* the container as `docker exec --workdir /target ir-sandbox timeout -s KILL
+  <t+2> <argv>`. The executor's timeout still applies; the inner `timeout` kills the process inside
+  too. The container:
+  - runs as the executor's uid, with a read-only root filesystem, `cap_drop: ALL`,
+    `no-new-privileges`, and pid and memory limits;
+  - has only two mounts: the proxy's socket directory (its `DOCKER_HOST`) and `target/runtime/`
+    read-only. The real socket is never mounted, and neither is `known-good/`;
+  - uses the host network, so the allowlisted health URL means the same inside (DECISIONS 2026-11-29).
 - validated by `security.CommandValidator.check(argv)` (`src/security/allowlist.py`): default-deny
   grammar per binary in code, allowed values (containers, URLs, files, limits) in
   `src/security/allowlist.yaml`. A refusal returns `rule_id` + a reason written for the LLM to read

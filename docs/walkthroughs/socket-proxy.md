@@ -42,13 +42,34 @@ docker run -d --name intruder ir-target-api:good sleep infinity   # optional: th
   restart, rm, exec sh, exec as root, run --privileged, cp, logs -f. The db is still running afterwards.
 - **A container outside the allowlist** stays refused, both by name and by id.
 
-## 4. What's not done
+## 4. The sandbox container
 
-- **The sandbox *container*.** Diagnostics still run as the executor's user, who can reach the real
-  socket. The forced `DOCKER_HOST` and the validator (no `-H`/`--host`) keep them on the proxy. The
-  next step is to run diagnostics in a container that only has the proxy socket and the target's
-  `runtime/` mounted read-only.
-- **Running on the VM** waits for the GCP account decision.
+Diagnostics run inside `ir-sandbox` (`deploy/sandbox/`). Its only Docker access is the proxy,
+and it sees only `target/runtime/`, read-only. Start the proxy first, in the directory the
+sandbox mounts:
+
+```bash
+uv run python -m executor.socket_proxy --listen /tmp/ir-proxy/docker.sock &
+SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
+docker exec ir-sandbox docker ps -a            # works: through the proxy
+docker exec ir-sandbox docker stop ir-target-db-1   # socket-proxy: api.endpoint ...
+docker exec ir-sandbox ls /target              # runtime   (no known-good)
+
+export DIAGNOSE_SANDBOX=ir-sandbox             # the executor now runs diagnostics in it
+uv run python -m executor --port 8080 &
+```
+
+Live tests: `RUN_DOCKER_TESTS=1 uv run pytest -v tests/test_sandbox_docker.py`. The fixture
+starts its own proxy at `/tmp/ir-proxy/docker.sock`, so stop yours first. The tests cover:
+- every allowed diagnostic inside the sandbox;
+- a timed-out command is also killed inside;
+- not root, no real socket, `runtime/` mounted read-only (checked on the mount itself), a
+  read-only root filesystem, and docker writes refused by the proxy.
+
+**Uid:** the sandbox runs as `SANDBOX_UID`, and the proxy's socket is 0600, so start both as the
+same user (`$(id -u)`). If you run the proxy as root, the sandbox can't connect.
+
+**What's not done:** running on the VM, which waits for the GCP account decision.
 
 ## 5. Study (links from memory, not checked this session)
 

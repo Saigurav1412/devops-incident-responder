@@ -49,6 +49,16 @@ SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 # read-only socket proxy (INTERFACES §2.4 sandbox), HOME so the docker CLI finds its config.
 PASSTHROUGH_ENV = ("HOME", "DOCKER_HOST", "DOCKER_CONFIG")
 
+# The sandbox container (deploy/sandbox/): where diagnostics run when Settings.diagnose_sandbox is
+# set. Its working directory has target/runtime/ mounted read-only at runtime/, so `cat
+# runtime/nginx.conf` means the same file inside and outside.
+SANDBOX_WORKDIR = "/target"
+# Seconds the in-container `timeout` waits beyond the executor's own timeout. The executor kills
+# the `docker exec` client at timeout_s (the result is FAILED "timeout", as without a sandbox);
+# killing the client doesn't stop the process inside the container, so `timeout -s KILL` does,
+# just after.
+SANDBOX_KILL_GRACE_S = 2
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TARGET_DIR = REPO_ROOT / "target"
 
@@ -102,6 +112,7 @@ class CommandRunner:
         max_output_bytes: int = 16_384,
         env: Mapping[str, str] | None = None,
         diagnose_docker_host: str = "",
+        sandbox: str = "",
         search_path: str = SAFE_PATH,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -123,6 +134,31 @@ class CommandRunner:
         self.diagnose_env = (
             {**self.env, "DOCKER_HOST": diagnose_docker_host} if diagnose_docker_host else self.env
         )
+        # Container name of the diagnostics sandbox (Settings.diagnose_sandbox), or "" for none.
+        # With a sandbox, a validated argv runs INSIDE it (sandbox_argv); the `docker exec` that
+        # gets it there uses the executor's own env, because the sandbox's own DOCKER_HOST
+        # already points at the socket proxy.
+        self.sandbox = sandbox
+
+    def sandbox_argv(self, argv: list[str], timeout_s: int) -> list[str]:
+        """The host argv that runs an already-validated `argv` inside the sandbox container.
+
+        `docker exec` without -i/-t/-u/-e (no stdin, the container's own user and environment),
+        working dir SANDBOX_WORKDIR, and `timeout -s KILL` so a timed-out command also dies
+        inside. The agent's argv is passed as separate arguments, never through a shell.
+        """
+        return [
+            "docker",
+            "exec",
+            "--workdir",
+            SANDBOX_WORKDIR,
+            self.sandbox,
+            "timeout",
+            "-s",
+            "KILL",
+            str(timeout_s + SANDBOX_KILL_GRACE_S),
+            *argv,
+        ]
 
     async def diagnose(self, request: DiagnoseRequest) -> RunOutcome:
         argv = list(request.command)
@@ -138,6 +174,14 @@ class CommandRunner:
                 decision.rule_id,
             )
 
+        if self.sandbox:
+            # Validated above; it runs in the sandbox, whose only Docker access is the proxy.
+            return await self.run_argv(
+                self.sandbox_argv(argv, request.timeout_s),
+                request.timeout_s,
+                ctx={**ctx, "sandbox": self.sandbox},
+                rule_id=decision.rule_id,
+            )
         return await self.run_argv(
             argv, request.timeout_s, ctx=ctx, rule_id=decision.rule_id, env=self.diagnose_env
         )

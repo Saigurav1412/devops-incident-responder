@@ -1,0 +1,132 @@
+"""The diagnostics sandbox container: how the runner uses it, and what the container may touch.
+
+No Docker here. The live test is tests/test_sandbox_docker.py (RUN_DOCKER_TESTS=1). These prove
+what can be proven statically: a validated argv (and only a validated one) is what runs inside,
+the in-container timeout backs the executor's, and the compose file keeps the promises
+INTERFACES §2.4 makes (no real socket, read-only config, no root, no capabilities).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+from config import Settings
+from contracts import CommandResult, DiagnoseRequest
+from executor.runner import SANDBOX_KILL_GRACE_S, SANDBOX_WORKDIR, CommandRunner, RunOutcome
+from security import CommandValidator
+
+REPO = Path(__file__).resolve().parents[1]
+COMPOSE = yaml.safe_load((REPO / "deploy" / "sandbox" / "docker-compose.yml").read_text())
+SANDBOX = COMPOSE["services"]["sandbox"]
+DOCKERFILE = (REPO / "deploy" / "sandbox" / "Dockerfile").read_text()
+
+
+class Recording(CommandRunner):
+    """The real runner (validator and all) with process execution recorded, not run."""
+
+    def __init__(self, **kw):
+        super().__init__(
+            CommandValidator(), env={"DOCKER_HOST": "unix:///var/run/docker.sock"}, **kw
+        )
+        self.calls: list[tuple[list[str], int, dict | None]] = []
+
+    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None, env=None):
+        self.calls.append((list(argv), timeout_s, env))
+        return RunOutcome(
+            "completed",
+            CommandResult(exit_code=0, stdout="", stderr="", truncated=False, duration_ms=1),
+            rule_id,
+        )
+
+
+def _diagnose(runner, argv, timeout_s=20):
+    return asyncio.run(
+        runner.diagnose(DiagnoseRequest(incident_id="i", command=argv, timeout_s=timeout_s))
+    )
+
+
+def test_a_validated_argv_runs_inside_the_sandbox_with_a_backup_timeout():
+    runner = Recording(
+        sandbox="ir-sandbox", diagnose_docker_host="unix:///tmp/ir-proxy/docker.sock"
+    )
+    out = _diagnose(runner, ["docker", "ps", "-a"], timeout_s=20)
+    assert out.state == "completed"
+    ((argv, timeout_s, env),) = runner.calls
+    assert argv == [
+        "docker", "exec", "--workdir", SANDBOX_WORKDIR, "ir-sandbox",
+        "timeout", "-s", "KILL", str(20 + SANDBOX_KILL_GRACE_S),
+        "docker", "ps", "-a",
+    ]  # fmt: skip
+    # The executor's own timeout is unchanged (a timeout is still FAILED "timeout"), and the
+    # `docker exec` itself uses the executor's env: the sandbox has its own DOCKER_HOST (proxy).
+    assert timeout_s == 20 and env is None
+
+
+def test_a_refused_argv_never_reaches_the_sandbox():
+    runner = Recording(sandbox="ir-sandbox")
+    out = _diagnose(runner, ["sh", "-c", "id"])
+    assert out.state == "rejected" and runner.calls == []
+
+
+def test_sandbox_argv_passes_the_agents_arguments_one_by_one():
+    # No shell anywhere: an argument with spaces or quotes stays ONE argument inside.
+    runner = Recording(sandbox="ir-sandbox")
+    argv = runner.sandbox_argv(["cat", "runtime/api.env"], 5)
+    assert argv[-2:] == ["cat", "runtime/api.env"] and "sh" not in argv and "-c" not in argv
+
+
+def test_without_a_sandbox_diagnostics_run_as_before():
+    runner = Recording(diagnose_docker_host="unix:///tmp/ir-proxy/docker.sock")
+    _diagnose(runner, ["docker", "ps"])
+    ((argv, _, env),) = runner.calls
+    assert argv == ["docker", "ps"] and env["DOCKER_HOST"] == "unix:///tmp/ir-proxy/docker.sock"
+
+
+@pytest.mark.parametrize("bad", ["ir sandbox", "-rm", "x;id", "a" * 64, "../x"])
+def test_diagnose_sandbox_must_be_a_plain_container_name(bad):
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, diagnose_sandbox=bad)
+    assert Settings(_env_file=None, diagnose_sandbox="ir-sandbox").diagnose_sandbox == "ir-sandbox"
+
+
+# -- the container definition (deploy/sandbox/) --------------------------------------------------
+
+
+def test_the_real_docker_socket_is_never_mounted():
+    mounts = " ".join(SANDBOX.get("volumes", []))
+    assert "docker.sock" not in mounts and "/var/run" not in mounts
+    # Docker is reached only through the proxy's socket, inside the mounted proxy directory.
+    assert SANDBOX["environment"]["DOCKER_HOST"] == "unix:///run/ir/docker.sock"
+    assert any(v.endswith(":/run/ir") for v in SANDBOX["volumes"])
+
+
+def test_only_the_runtime_config_is_mounted_and_read_only():
+    files = [v for v in SANDBOX["volumes"] if not v.endswith(":/run/ir")]
+    assert files == ["../../target/runtime:/target/runtime:ro"]  # never known-good/, never rw
+    assert SANDBOX_WORKDIR == "/target"  # so `cat runtime/x` reads the mounted file
+
+
+def test_no_root_no_capabilities_read_only_root_filesystem():
+    assert SANDBOX["read_only"] is True
+    assert SANDBOX["cap_drop"] == ["ALL"] and "cap_add" not in SANDBOX
+    assert "no-new-privileges:true" in SANDBOX["security_opt"]
+    assert not SANDBOX.get("privileged")
+    assert re.fullmatch(r"\$\{SANDBOX_UID:-\d+\}:\$\{SANDBOX_GID:-\d+\}", SANDBOX["user"])
+    assert "0:" not in SANDBOX["user"].replace("${SANDBOX_UID:-1000}", "")
+    assert SANDBOX["pids_limit"] and SANDBOX["mem_limit"]
+
+
+def test_the_image_has_every_binary_the_validator_allows():
+    # The validator's binaries (CommandValidator._binaries) must exist in the sandbox, or an
+    # allowed diagnostic fails there. docker-cli, curl and procps (free, uptime) are installed;
+    # cat, df and timeout come with alpine's busybox.
+    allowed = set(CommandValidator()._binaries)
+    assert allowed == {"docker", "curl", "cat", "df", "free", "uptime"}
+    installed = re.search(r"apk add --no-cache (.+)", DOCKERFILE).group(1).split()
+    assert {"docker-cli", "curl", "procps"} <= set(installed)
+    assert DOCKERFILE.startswith("#") and re.search(r"^FROM alpine:\d+\.\d+$", DOCKERFILE, re.M)
