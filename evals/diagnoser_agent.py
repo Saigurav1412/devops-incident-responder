@@ -228,6 +228,7 @@ class DiagnoserAgent:
         executor: ExecutorClient,
         reasoner_factory: Callable[[Fault], Reasoner],
         memory: IncidentMemory | None = None,
+        memory_factory: Callable[[], IncidentMemory] = InMemoryIncidentMemory,
         poll_s: float = 0.5,
         click_ignored_after_s: float = 10.0,
         price_in_per_mtok: float = 0.0,
@@ -243,7 +244,11 @@ class DiagnoserAgent:
         # memory_scope=repeat (the default) the harness calls new_repeat() between repeats.
         # `is None`, not `or`: an empty InMemoryIncidentMemory has __len__ == 0, so it is falsy,
         # and `memory or ...` would silently swap the caller's store for a new one.
-        self.memory = memory if memory is not None else InMemoryIncidentMemory()
+        # memory_factory makes every NEW store (here, in new_repeat, and for memory=false), so an
+        # agent built for another kind of store (Firestore later, an instrumented one in a test)
+        # keeps that kind between repeats instead of silently getting an in-memory one (Sai, #29).
+        self.memory_factory = memory_factory
+        self.memory = memory if memory is not None else memory_factory()
         self.poll_s = poll_s
         self.click_ignored_after_s = click_ignored_after_s
         # USD per 1M tokens, given on the command line (--price-in/--price-out) and recorded in
@@ -261,13 +266,13 @@ class DiagnoserAgent:
         fault recalling its EARLIER, different fault. Fault order is alphabetical, so each
         `-01` runs before its `-02` within a repeat, and every repeat measures the pairs again.
         """
-        self.memory = InMemoryIncidentMemory()
+        self.memory = self.memory_factory()
 
     async def handle(self, alert: Alert, fault: Fault, config: dict) -> AgentReport:
         # Ablation switches (INTERFACES §5), recorded with every episode by the harness:
         #   memory=false      a fresh, empty store for this episode
         #   max_hypotheses=N  how many hypotheses the graph keeps per plan (Settings bounds 1-10)
-        memory = self.memory if config.get("memory", True) else InMemoryIncidentMemory()
+        memory = self.memory if config.get("memory", True) else self.memory_factory()
         settings = self.settings
         if "max_hypotheses" in config:
             settings = Settings.model_validate(

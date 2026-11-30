@@ -412,3 +412,36 @@ def test_main_records_memory_scope_for_agents_with_memory(tmp_path, monkeypatch)
     (episodes,) = tmp_path.glob("*/*/episodes.jsonl")
     rec = EpisodeRecord.model_validate_json(episodes.read_text().splitlines()[0])
     assert rec.config["memory_scope"] == "repeat"
+
+
+def test_run_suite_defaults_to_per_repeat_memory_without_main(tmp_path):
+    # Sai's #29 review: the default must hold for any caller, not only for main().
+    ops = FakeOps()
+    agent = MemoryAgent(ops)
+    _suite(agent, ops, tmp_path, {}, runs=2)  # no memory_scope given at all
+    assert agent.events.count("new_repeat") == 2
+
+
+def test_memory_false_records_no_scope(tmp_path, monkeypatch):
+    # With memory=false the store is empty every episode, so a scope would only mislead a reader.
+    import evals.harness as h
+
+    ops = FakeOps()
+    monkeypatch.setattr(h, "build_agent", lambda name, **_: MemoryAgent(ops))
+    monkeypatch.setattr(h, "ScriptFaultOps", lambda **_: ops)
+    monkeypatch.setattr(h, "_health_url", lambda: "http://127.0.0.1:8088/health")
+    h.main(
+        [
+            "--agent",
+            "diagnoser-scripted",
+            "--faults",
+            FAULT.id,
+            "--config",
+            "memory=false",
+            "--out",
+            str(tmp_path),
+        ]
+    )
+    (episodes,) = tmp_path.glob("*/*/episodes.jsonl")
+    rec = EpisodeRecord.model_validate_json(episodes.read_text().splitlines()[0])
+    assert rec.config["memory"] is False and "memory_scope" not in rec.config

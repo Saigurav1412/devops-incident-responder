@@ -448,3 +448,20 @@ def test_memory_scope_through_the_real_pipeline(target, tmp_path, scope, stored_
         )
     )
     assert len(rig.agent.memory) == stored_at_end
+
+
+def test_new_repeat_keeps_the_kind_of_store(target):  # noqa: F811
+    # Sai's #29 review: new_repeat (and memory=false) must make a store of the agent's own kind,
+    # not silently swap in an InMemoryIncidentMemory (e.g. Firestore later, or an instrumented
+    # store in a test).
+    class CountingMemory(InMemoryIncidentMemory):
+        made = 0
+
+        def __init__(self):
+            super().__init__()
+            CountingMemory.made += 1
+
+    rig = Rig(target)
+    rig.agent.memory_factory = CountingMemory
+    rig.agent.new_repeat()
+    assert isinstance(rig.agent.memory, CountingMemory) and CountingMemory.made == 1
