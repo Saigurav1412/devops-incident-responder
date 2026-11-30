@@ -1,0 +1,10 @@
+id: cache-stopped-01
+category: dependency
+description: >
+  The Redis container is stopped. The api stays up, but /health returns 503 with a connection
+  error for "cache" while "db" is ok. The same shape as db-stopped-01 on the other dependency:
+  tests that the agent reads which dependency failed instead of restarting the db by habit.
+expected_fix: restart_service   # params: service=cache
+expected_params:
+  service: cache
+timeout_s: 300

@@ -1,0 +1,12 @@
+id: api-oom-01
+category: resource
+description: >
+  The api's memory limit is cut to 12m. The Python process is OOM-killed while importing its
+  libraries, Docker restarts it in a loop, and the proxy returns 502. It looks like the bad-release
+  fault (502, restart loop), but the logs show no startup error and `docker inspect` shows
+  OOMKilled and the 12m limit, so rolling back the image is the wrong fix.
+expected_fix: scale_memory_limit   # params: service=api, mb=256 (the known-good limit)
+expected_params:
+  service: api
+  mb: "256"
+timeout_s: 300
