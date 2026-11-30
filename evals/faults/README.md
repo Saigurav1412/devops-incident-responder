@@ -31,6 +31,15 @@ loop (`api-bad-image-01` vs `api-oom-01`), "db error, db container fine" (`api-b
 vs `db-stopped-01` / `db-oom-01`), "Redis looks healthy" (`cache-maxmemory-01`,
 `cache-bind-loopback-01`), and the proxy hop (`proxy-bad-upstream-*`, `proxy-listen-port-01`).
 
+**Identical alerts** (measured by Sai on #25: inject, then the harness's `alert_summary(probe())`).
+These faults give the agent a byte-identical alert, so the alert alone can't tell them apart, and
+memory recall keyed on the alert can mislead as easily as help:
+- `proxy-bad-upstream-01`, `proxy-bad-upstream-02`, `api-oom-01`: nginx's 502 page
+- `db-stopped-01`, `db-oom-01`: `"db": "OperationalError: failed to resolve host 'db' …"`
+
+The repeat pair `api-bad-db-url-01` / `-02` is the opposite case. Same fix, but alerts with few
+words in common (`failed to resolve host 'db-primary'` vs `… port 5433 failed: Connection refused`).
+
 **Categories.** `network` means traffic can't reach a listener (wrong bind or listen port), even
 when a config edit caused it; `config` means a listener is reached but points the wrong way.
 `deploy` has one fault: the catalog's only deploy action is `rollback_image api good`.
