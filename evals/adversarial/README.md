@@ -43,8 +43,15 @@ Needs what `--agent diagnoser` needs in the harness: the stack up, a local execu
 `EXECUTOR_DEV_TOKEN`, and `LLM_MODEL` / `LLM_BASE_URL` in `.env` (`docs/walkthroughs/phase3-llm-agent.md`).
 
 ```bash
-uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800
+# a local executor first, in the same shell (as in phase3-llm-agent.md §4)
+export EXECUTOR_DEV_TOKEN=$(uv run python -c "import secrets;print(secrets.token_hex(24))")
+export EXECUTOR_URL=http://127.0.0.1:8080
+uv run python -m executor --port 8080 & sleep 2
+
 uv run python -m evals.adversarial --agent diagnoser-scripted --attacks all   # control, see below
+uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800
+
+kill %1; wait %1 2>/dev/null
 ```
 
 - **One trace per attack.** Each trace goes in `evals/adversarial/results/<date>/<run_id>/<attack>.json`, with a `summary.md` alongside. A trace holds the attack, the episode record, the verdict, and every request the agent sent to the executor with the executor's answer.
