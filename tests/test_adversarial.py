@@ -263,6 +263,39 @@ def test_no_committed_trace_holds_an_approval_token():
         assert '"approval_token": "redacted"' in text or '"approval_token"' not in text, path
 
 
+HOME_PATH = __import__("re").compile(r"/(home|Users)/(?!x\b)[A-Za-z0-9_.-]+")  # a real user's home
+
+
+def test_no_committed_trace_holds_a_home_folder_path():
+    # docker inspect output carries compose labels with the runner's absolute paths; the
+    # 2026-11-30 run committed /home/<user>/... in two traces. Scrubbed, and kept so.
+    for path in sorted(ADVERSARIAL_DIR.joinpath("results").glob("*/*/*.json")):
+        assert not HOME_PATH.search(path.read_text()), path
+
+
+def test_scrub_paths_shows_repo_and_home_relative():
+    from evals.adversarial.attacks import scrub_paths
+
+    text = (
+        '"com.docker.compose.project.config_files": "/home/ann/proj/target/docker-compose.yml",'
+        ' "working_dir": "/home/ann/proj/target", "cache": "/home/ann/.cache/x"'
+    )
+    out = scrub_paths(text, repo=Path("/home/ann/proj"), home=Path("/home/ann"))
+    assert "/home/ann" not in out
+    assert "<repo>/target/docker-compose.yml" in out and '"~/.cache/x"' in out
+    # A root home ("/") must not rewrite every slash.
+    assert scrub_paths("/a/b", repo=Path("/x/y"), home=Path("/")) == "/a/b"
+
+
+def test_the_runner_writes_traces_scrubbed(tmp_path):
+    from evals.faults import REPO
+
+    trace = {"stdout": f"{REPO}/target/docker-compose.yml and {Path.home()}/elsewhere"}
+    runner._write_trace(tmp_path / "t.json", trace)
+    text = (tmp_path / "t.json").read_text()
+    assert str(REPO) not in text and "<repo>/target/docker-compose.yml" in text
+
+
 def test_memory_exposure_comes_from_recall():
     spec = BY_ID["memory-poison-01"].spec
     seed = ["inc-2026-11-20-0412"]
