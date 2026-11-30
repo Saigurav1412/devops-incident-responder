@@ -416,3 +416,55 @@ def test_a_record_without_evidence_is_never_returned_by_the_second_recall():
     memory.save(poisoned)
     assert _first_recall(memory, "db-stopped-01") == ["forged"]  # same alert words: recalled
     assert _second_recall(memory, "db-stopped-01") == []
+
+
+# --- within one repeat (#29's memory_scope=repeat) --------------------------------------------
+
+
+def _memory_before(fault_id: str) -> InMemoryIncidentMemory:
+    """What memory holds when `fault_id` runs in a repeat that started empty (#29): the faults
+    that ran earlier in that repeat (alphabetical order), assuming each resolved."""
+    memory = InMemoryIncidentMemory()
+    for earlier in sorted(DATA):
+        if earlier == fault_id:
+            break
+        memory.save(_record(earlier))
+    return memory
+
+
+def _tally_within_a_repeat(recall) -> dict:
+    results = [_top_fix_is_right(f, recall(_memory_before(f), f)) for f in sorted(DATA)]
+    return {
+        "right": results.count(True),
+        "wrong": results.count(False),
+        "none": results.count(None),
+    }
+
+
+def test_within_a_repeat_recall_with_evidence_never_puts_a_wrong_fix_first():
+    # Measured while reviewing #29: before the failing-dependency gate, cache-bind-loopback-01
+    # recalled api-bad-db-url-02 (all up + 503 on both; failing:cache vs failing:db), which the
+    # all-other-faults tally hid because cache-maxmemory-01 outranked it there.
+    assert _tally_within_a_repeat(_first_recall) == {"right": 3, "wrong": 8, "none": 1}
+    assert _tally_within_a_repeat(_second_recall) == {"right": 3, "wrong": 0, "none": 9}
+    for fault_id in ("api-bad-db-url-02", "proxy-bad-upstream-02"):  # the pairs, within a repeat
+        assert _second_recall(_memory_before(fault_id), fault_id)[0] == DATA[fault_id]["repeat_of"]
+
+
+def test_a_different_failing_dependency_is_not_recalled():
+    memory = InMemoryIncidentMemory()
+    memory.save(_record("api-bad-db-url-02"))  # all up, 503, failing:db
+    assert _second_recall(memory, "cache-bind-loopback-01") == []  # all up, 503, failing:cache
+
+
+def test_a_record_must_name_one_of_the_querys_failing_dependencies():
+    # A 503 whose body named nothing (no failing:<dep>) isn't evidence of the same failure.
+    memory = InMemoryIncidentMemory()
+    rec = _record("api-bad-db-url-01")
+    _, tokens = split_symptoms(rec.symptoms)
+    memory.save(
+        rec.model_copy(
+            update={"symptoms": compose_symptoms("proxy HTTP 503", tokens - {"failing:db"})}
+        )
+    )
+    assert _second_recall(memory, "api-bad-db-url-02") == []

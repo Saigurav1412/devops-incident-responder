@@ -75,6 +75,10 @@ def _jaccard(a: set[str] | frozenset[str], b: set[str] | frozenset[str]) -> floa
 ALERT_TOKEN_PREFIXES = ("http:", "failing:")
 
 
+def _failing(tokens: frozenset[str]) -> frozenset[str]:
+    return frozenset(t for t in tokens if t.startswith("failing:"))
+
+
 def _kinds(tokens: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
     alert = frozenset(t for t in tokens if t.startswith(ALERT_TOKEN_PREFIXES))
     return tokens - alert, alert
@@ -87,7 +91,8 @@ class InMemoryIncidentMemory:
       * a query WITHOUT evidence (the first recall, before any diagnostic): alert-word overlap;
       * a query WITH state tokens (the second recall, after the first container listing): only
         records whose container states AND alert tokens (when the query has any) overlap the
-        query's count at all, ranked by state overlap, then alert-token overlap, then words. WHY: on PR #25's faults several
+        query's, and that name one of the query's failing dependencies (if it names any), count;
+        they rank by state overlap, then alert-token overlap, then words. WHY: on PR #25's faults several
         different faults have byte-identical alerts, so the words can't tell them apart, while
         the container states can (tests/test_memory_recall.py, real captured data). And a
         past incident whose containers looked different is a look-alike, not a repeat:
@@ -123,9 +128,17 @@ class InMemoryIncidentMemory:
                     _jaccard(query_alert, alert),
                     words,
                 )
-                if score[0] == 0 or (query_alert and score[1] == 0):
-                    # Different container states, or a different kind of alert (e.g. no HTTP
-                    # response at all vs a 502): a look-alike, not a repeat.
+                failing, record_failing = _failing(query_alert), _failing(alert)
+                if (
+                    score[0] == 0
+                    or (query_alert and score[1] == 0)
+                    or (failing and failing.isdisjoint(record_failing))
+                ):
+                    # Different container states, a different kind of alert (e.g. no HTTP
+                    # response at all vs a 502), or the query names a failing dependency the
+                    # record doesn't (cache vs db, both "all up + 503": found in #29's
+                    # within-repeat measurement):
+                    # a look-alike, not a repeat.
                     continue
             elif query_alert:
                 score = (_jaccard(query_alert, alert), words)

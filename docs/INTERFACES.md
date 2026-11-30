@@ -441,8 +441,8 @@ class IncidentMemory(Protocol):
   after the first completed `docker ps -a`/`--all` listing taken before any fix (a plain `docker ps`
   lists running containers only, so it doesn't count), a second recall keyed on
   alert + evidence that replaces `recalled`. Ranking for a query with state tokens: records whose
-  state tokens don't overlap, or (if the query has alert tokens) whose alert tokens don't, are not
-  returned; the rest rank by state overlap, then alert-token overlap, then alert words (Jaccard;
+  state tokens don't overlap, or (if the query has alert tokens) whose alert tokens don't, or that
+  name none of the query's `failing:<dep>` tokens (if it has any), are not returned; the rest rank by state overlap, then alert-token overlap, then alert words (Jaccard;
   ties keep insertion order). A query without evidence ranks by alert words, as before. Why and
   the measured effect: DECISIONS 2026-11-30 memory row, `tests/test_memory_recall.py`.
   A record without an evidence line (an old one, or one forged without forged evidence, as in
