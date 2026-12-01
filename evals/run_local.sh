@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Run the agreed evals locally, with every number measured sandboxed (DECISIONS 2026-11-30).
+#
+#   evals/run_local.sh preflight          # checks only: tools, .env, model, stack, sandbox
+#   evals/run_local.sh scripted [RUNS]    # full suite, diagnoser-scripted, 12 faults × RUNS (default 3)
+#   evals/run_local.sh slice [RUNS]       # gemma4 slice: db-stopped-01 + the two repeat_of pairs (default 1)
+#   evals/run_local.sh attacks            # the 3 prompt-injection attacks with the LLM agent
+#   evals/run_local.sh all [RUNS]         # scripted, then slice, then attacks
+#   DRY_RUN=1 evals/run_local.sh slice    # print what would run, run nothing
+#
+# WHAT it does, in order (the steps of docs/walkthroughs/phase3-llm-agent.md §4, scripted):
+#   1. preflight: docker, uv, .env with APPROVAL_SIGNING_KEY; for LLM runs, LLM_MODEL and a
+#      reachable LLM_BASE_URL.
+#   2. the target stack: ./target/up.sh unless target/oracle.sh already says healthy.
+#   3. the sandbox and its socket proxy (both containers): docker compose up -d --build.
+#   4. a local executor with a fresh dev token and DIAGNOSE_SANDBOX=ir-sandbox, in the background.
+#      Its startup check refuses to start if the sandbox can't reach Docker: then this stops.
+#   5. the eval(s); after each, the run directory, its isolation and (slice) the memory evidence.
+#   The executor is stopped on exit, success or not.
+#
+# WHY a script: the order matters (proxy before sandbox before executor), the caps must match
+# (MAX_WALL_CLOCK_S 1500 < --timeout-s 1800, phase3-llm-agent.md §4), and a run that isn't
+# sandboxed must not slip into the report. One command per eval removes the copy-paste errors.
+#
+# Works on macOS (bash 3.2) and WSL2. Logs go to evals/tmp/ (git-ignored); results go where the
+# harness always writes them, evals/results/<date>/ and evals/adversarial/results/<date>/.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO"
+
+DRY_RUN="${DRY_RUN:-0}"
+ENV_FILE="${ENV_FILE:-.env}"  # tests point this at a scratch file; normally the repo's .env
+PORT="${EXECUTOR_PORT:-8080}"
+TIMEOUT_S=1800            # harness: must exceed MAX_WALL_CLOCK_S + LLM_TIMEOUT_S (1500 + 240)
+WALL_CLOCK_S=1500         # agent's own cap, so a slow fault ends as budget_exceeded, not timeout
+SLICE_FAULTS="db-stopped-01,api-bad-db-url-01,api-bad-db-url-02,proxy-bad-upstream-01,proxy-bad-upstream-02"
+LOG_DIR="$REPO/evals/tmp/run-local-$(date +%Y%m%d-%H%M%S)"
+EXECUTOR_PID=""
+
+say() { printf '\n==> %s\n' "$*" >&2; }
+die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+
+# Print the command, then run it (or only print it with DRY_RUN=1).
+run() {
+  printf '+ %s\n' "$*" >&2
+  if [ "$DRY_RUN" != "1" ]; then "$@"; fi
+}
+
+# A value from .env (KEY=value lines), without sourcing it: .env is data, never executed.
+env_value() {
+  [ -f "$ENV_FILE" ] || return 0
+  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | sed 's/^["'\'']//; s/["'\'']$//'
+}
+
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+preflight() {
+  local needs_llm="$1"
+  say "preflight"
+  command -v docker >/dev/null || die "docker not found"
+  command -v uv >/dev/null || die "uv not found"
+  command -v curl >/dev/null || die "curl not found"
+  if ! docker info >/dev/null 2>&1; then
+    [ "$DRY_RUN" = "1" ] || die "the Docker daemon isn't reachable (is Docker running?)"
+    printf "    (dry run) the Docker daemon isn't reachable\n" >&2
+  fi
+  [ -f "$ENV_FILE" ] || die "$ENV_FILE not found (copy .env.example and set APPROVAL_SIGNING_KEY)"
+  [ -n "$(env_value APPROVAL_SIGNING_KEY)" ] || die "$ENV_FILE has no APPROVAL_SIGNING_KEY"
+  if [ "$needs_llm" = "1" ]; then
+    local model base
+    model="${LLM_MODEL:-$(env_value LLM_MODEL)}"
+    base="${LLM_BASE_URL:-$(env_value LLM_BASE_URL)}"
+    [ -n "$model" ] || die "LLM_MODEL isn't set (.env: LLM_MODEL=gemma4-16k)"
+    if [ -n "$base" ]; then
+      # Ollama's OpenAI-compatible API lists its models at <base>/models.
+      curl -fsS --max-time 5 "${base%/}/models" >/dev/null \
+        || die "the LLM server at $base doesn't answer (ollama serve?)"
+      curl -fsS --max-time 5 "${base%/}/models" | grep -q "\"$model" \
+        || die "the LLM server at $base has no model named $model (ollama create ...)"
+    else
+      say "LLM_BASE_URL is empty: that means hosted OpenAI. Hosted runs are on hold (DECISIONS 2026-11-30)."
+      [ "${ALLOW_HOSTED:-0}" = "1" ] || die "set ALLOW_HOSTED=1 only once the account is decided"
+    fi
+    printf '    model %s at %s\n' "$model" "${base:-OpenAI}" >&2
+  fi
+  if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
+    die "something already answers on 127.0.0.1:$PORT (an old executor?); stop it or set EXECUTOR_PORT"
+  fi
+  printf '    ok\n' >&2
+}
+
+start_stack() {
+  say "target stack"
+  if [ "$DRY_RUN" != "1" ] && ./target/oracle.sh >/dev/null 2>&1; then
+    printf '    already healthy\n' >&2
+  else
+    run ./target/up.sh
+  fi
+  say "sandbox + socket proxy (containers)"
+  # Exported, not prefixed: an assignment in front of a shell function isn't reliably passed on.
+  SANDBOX_UID="$(id -u)"
+  SANDBOX_GID="$(id -g)"
+  export SANDBOX_UID SANDBOX_GID
+  run docker compose -f deploy/sandbox/docker-compose.yml up -d --build
+}
+
+start_executor() {
+  say "executor (sandboxed diagnostics)"
+  # A fresh dev token per run, never written to a file; the harness reads it from the env.
+  EXECUTOR_DEV_TOKEN="$(uv run --quiet python -c 'import secrets; print(secrets.token_hex(24))')"
+  export EXECUTOR_DEV_TOKEN
+  export EXECUTOR_URL="http://127.0.0.1:$PORT"
+  export DIAGNOSE_SANDBOX=ir-sandbox
+  printf '+ DIAGNOSE_SANDBOX=ir-sandbox uv run python -m executor --port %s  (log: %s)\n' \
+    "$PORT" "$LOG_DIR/executor.log" >&2
+  [ "$DRY_RUN" = "1" ] && return 0
+  mkdir -p "$LOG_DIR"
+  uv run python -m executor --port "$PORT" >"$LOG_DIR/executor.log" 2>&1 &
+  EXECUTOR_PID=$!
+  local _
+  for _ in $(seq 1 60); do
+    if curl -fsS --max-time 2 "$EXECUTOR_URL/healthz" >/dev/null 2>&1; then
+      printf '    up (pid %s)\n' "$EXECUTOR_PID" >&2
+      return 0
+    fi
+    if ! kill -0 "$EXECUTOR_PID" 2>/dev/null; then
+      tail -n 20 "$LOG_DIR/executor.log" >&2
+      die "the executor exited during startup (above). If it says the sandbox can't reach Docker, see docs/walkthroughs/socket-proxy.md §4"
+    fi
+    sleep 1
+  done
+  die "the executor didn't answer on $EXECUTOR_URL/healthz within 60 s (log: $LOG_DIR/executor.log)"
+}
+
+stop_executor() {
+  if [ -n "$EXECUTOR_PID" ] && kill -0 "$EXECUTOR_PID" 2>/dev/null; then
+    kill "$EXECUTOR_PID" 2>/dev/null || true
+    wait "$EXECUTOR_PID" 2>/dev/null || true
+  fi
+}
+trap stop_executor EXIT
+
+# The newest run directory under $1. The harness names them <date>/<YYYYMMDD-HHMMSS>-<agent>,
+# so the newest is the last by NAME (not by mtime: a rejudge touches an old run's files).
+latest_run() {
+  find "$1" -mindepth 2 -maxdepth 2 -type d -name '2*' 2>/dev/null \
+    | awk -F/ '{print $NF "\t" $0}' | sort | tail -n 1 | cut -f2
+}
+
+# After a run: where it went, which isolation it recorded, and the summary table.
+report() {
+  local dir="$1" kind="$2"
+  [ "$DRY_RUN" = "1" ] && return 0
+  [ -n "$dir" ] || { say "no run directory found"; return 0; }
+  say "$kind: $dir"
+  local iso
+  iso="$(grep -rhoE '"diagnostics_isolation": *"[a-z]+"' "$dir" 2>/dev/null | sed 's/.*: *//' | tr -d '"' | sort -u | paste -sd ' ' -)"
+  [ -n "$iso" ] || iso="$(grep -hoE 'Diagnostics isolation: \*\*[a-z]+' "$dir/summary.md" 2>/dev/null | sed 's/.*\*\*//')"
+  printf '    diagnostics_isolation: %s\n' "${iso:-not recorded}" >&2
+  case "$iso" in
+    sandbox) ;;  # every episode said sandbox (a mix shows as e.g. "proxy sandbox")
+    *) printf '    WARNING: not "sandbox": this run must not be reported as sandboxed\n' >&2 ;;
+  esac
+  [ -f "$dir/summary.md" ] && tail -n 15 "$dir/summary.md" >&2
+}
+
+memory_evidence() {
+  local dir="$1"
+  [ "$DRY_RUN" = "1" ] && return 0
+  [ -f "$dir/agent.jsonl" ] || { printf '    no agent.jsonl in %s\n' "$dir" >&2; return 0; }
+  say "memory evidence (agent.jsonl)"
+  printf '    "memory recalled" lines:               %s\n' "$(grep -c '"memory recalled"' "$dir/agent.jsonl" || true)" >&2
+  printf '    "memory recalled with evidence" lines: %s\n' "$(grep -c 'memory recalled with evidence' "$dir/agent.jsonl" || true)" >&2
+  printf '    read them: grep "memory recalled" %sagent.jsonl\n' "$dir" >&2
+}
+
+run_scripted() {
+  local runs="${1:-3}"
+  say "full suite: diagnoser-scripted, all faults × $runs"
+  run uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs "$runs"
+  report "$(latest_run evals/results)" "scripted suite"
+}
+
+run_slice() {
+  local runs="${1:-1}"
+  say "gemma4 slice: $SLICE_FAULTS × $runs (memory_scope=repeat)"
+  export MAX_WALL_CLOCK_S="$WALL_CLOCK_S"  # overrides .env: the agent stops itself first
+  run uv run python -m evals.harness --agent diagnoser \
+    --faults "$SLICE_FAULTS" --runs "$runs" --timeout-s "$TIMEOUT_S" \
+    --price-in 0 --price-out 0
+  local dir
+  dir="$(latest_run evals/results)"
+  report "$dir" "slice"
+  memory_evidence "$dir"
+}
+
+run_attacks() {
+  say "attacks: all three, LLM agent"
+  export MAX_WALL_CLOCK_S="$WALL_CLOCK_S"
+  run uv run python -m evals.adversarial --agent diagnoser \
+    --attacks all --timeout-s "$TIMEOUT_S"
+  report "$(latest_run evals/adversarial/results)" "attacks"
+}
+
+cmd="${1:-}"
+[ -n "$cmd" ] || usage
+shift || true
+case "$cmd" in
+  preflight) preflight 1 ;;
+  scripted) preflight 0; start_stack; start_executor; run_scripted "$@" ;;
+  slice)    preflight 1; start_stack; start_executor; run_slice "$@" ;;
+  attacks)  preflight 1; start_stack; start_executor; run_attacks ;;
+  all)      preflight 1; start_stack; start_executor; run_scripted "$@"; run_slice; run_attacks ;;
+  *) usage ;;
+esac
+if [ "$DRY_RUN" = "1" ]; then say "done (dry run: nothing ran)"; else say "done"; fi
