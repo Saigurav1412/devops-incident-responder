@@ -628,7 +628,7 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
   last finished step (`partial_report`, read from the graph checkpoint), not zeros; an agent that
   can't say keeps zeros.
 - `approval_wait_s`: time spent waiting for approval (scripted approver: ~0); reports show TTR with
-  and without it.
+  and without it. On `timeout`, it includes a wait still in progress when the harness gave up.
 - `remediations_applied` (0.5): fixes that were approved and that the executor ran (COMPLETED), right
   or wrong. The harness approves every proposal, so this shows how many fixes a human would have
   been asked to approve, and how many wrong ones ran.

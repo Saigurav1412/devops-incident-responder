@@ -55,6 +55,11 @@ class Agent(Protocol):
         only use `alert` (the harness does not enforce this; the adapter must not read it)."""
         ...
 
+    # Optional, so not declared here: `async def partial_report(self) -> AgentReport | None`.
+    # When an episode times out, the harness calls it if the agent has it (getattr) and records
+    # what the agent had measured instead of zeros (evals/diagnoser_agent.py; INTERFACES §5.2).
+    # Agents with nothing to report (noop, scripted) simply don't define it.
+
 
 class NoopAgent:
     name = "noop"
