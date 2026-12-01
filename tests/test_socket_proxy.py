@@ -423,3 +423,76 @@ def test_a_client_that_goes_away_stops_an_open_stream(sockets):
             up_server.close()
 
     asyncio.run(run())
+
+
+# -- the listen directory and the socket's owner (Sai's #31 review) -----------------------------
+
+
+def test_a_listen_directory_others_can_write_is_refused(tmp_path):
+    d = tmp_path / "shared"
+    d.mkdir()
+    d.chmod(0o777)  # e.g. a /tmp/ir-proxy someone else could put their own socket into
+
+    async def go():
+        await serve(d / "docker.sock", str(tmp_path / "up.sock"), POLICY)
+
+    with pytest.raises(PermissionError, match="writable by group or others"):
+        asyncio.run(go())
+    assert not (d / "docker.sock").exists()
+
+
+def test_a_listen_directory_owned_by_someone_else_is_refused(tmp_path, monkeypatch):
+    import executor.socket_proxy as sp
+
+    d = tmp_path / "theirs"
+    d.mkdir(mode=0o755)
+    monkeypatch.setattr(sp.os, "geteuid", lambda: d.stat().st_uid + 1)  # we are not its owner
+    with pytest.raises(PermissionError, match="belongs to uid"):
+        sp._check_listen_dir(d)
+
+
+def test_a_private_or_0755_directory_is_accepted(tmp_path):
+    import executor.socket_proxy as sp
+
+    for mode in (0o700, 0o755):  # serve()'s own mkdir, and `mkdir -p` / Docker's named volume
+        d = tmp_path / f"d{mode:o}"
+        d.mkdir()
+        d.chmod(mode)
+        sp._check_listen_dir(d)
+
+
+def test_socket_owner_chowns_the_socket_and_keeps_it_0600(tmp_path, monkeypatch):
+    import executor.socket_proxy as sp
+
+    seen = []
+    monkeypatch.setattr(sp.os, "chown", lambda path, uid, gid: seen.append((Path(path), uid, gid)))
+    listen = tmp_path / "s" / "docker.sock"
+
+    async def go():
+        server = await serve(listen, str(tmp_path / "up.sock"), POLICY, socket_owner=(1000, 1001))
+        mode = listen.stat().st_mode & 0o777
+        server.close()
+        await server.wait_closed()
+        return mode
+
+    assert asyncio.run(go()) == 0o600
+    assert seen == [(listen, 1000, 1001)]
+
+
+@pytest.mark.parametrize(
+    ("value", "want"), [("1000:1001", (1000, 1001)), ("501", (501, 501)), ("1000:", (1000, 1000))]
+)
+def test_socket_owner_parses_uid_gid(value, want):
+    from executor.socket_proxy import _owner
+
+    assert _owner(value) == want
+
+
+@pytest.mark.parametrize("bad", ["", "me:x", ":1000", "1000:g"])
+def test_socket_owner_rejects_non_numbers(bad):
+    import argparse
+
+    from executor.socket_proxy import _owner
+
+    with pytest.raises(argparse.ArgumentTypeError):
+        _owner(bad)

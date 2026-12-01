@@ -24,6 +24,9 @@ REPO = Path(__file__).resolve().parents[1]
 COMPOSE = yaml.safe_load((REPO / "deploy" / "sandbox" / "docker-compose.yml").read_text())
 SANDBOX = COMPOSE["services"]["sandbox"]
 DOCKERFILE = (REPO / "deploy" / "sandbox" / "Dockerfile").read_text()
+PROXY = COMPOSE["services"]["proxy"]
+PROXY_DOCKERFILE = (REPO / "deploy" / "sandbox" / "proxy.Dockerfile").read_text()
+PROXY_DOCKERIGNORE = (REPO / "deploy" / "sandbox" / "proxy.Dockerfile.dockerignore").read_text()
 
 
 class Recording(CommandRunner):
@@ -100,13 +103,14 @@ def test_diagnose_sandbox_must_be_a_plain_container_name(bad):
 def test_the_real_docker_socket_is_never_mounted():
     mounts = " ".join(SANDBOX.get("volumes", []))
     assert "docker.sock" not in mounts and "/var/run" not in mounts
-    # Docker is reached only through the proxy's socket, inside the mounted proxy directory.
+    # Docker is reached only through the proxy's socket, in the volume the proxy writes it to,
+    # mounted read-only (connect yes, replace no).
     assert SANDBOX["environment"]["DOCKER_HOST"] == "unix:///run/ir/docker.sock"
-    assert any(v.endswith(":/run/ir") for v in SANDBOX["volumes"])
+    assert "proxy-socket:/run/ir:ro" in SANDBOX["volumes"]
 
 
 def test_only_the_runtime_config_is_mounted_and_read_only():
-    files = [v for v in SANDBOX["volumes"] if not v.endswith(":/run/ir")]
+    files = [v for v in SANDBOX["volumes"] if not v.startswith("proxy-socket:")]
     assert files == ["../../target/runtime:/target/runtime:ro"]  # never known-good/, never rw
     assert SANDBOX_WORKDIR == "/target"  # so `cat runtime/x` reads the mounted file
 
@@ -126,6 +130,57 @@ def test_no_root_no_capabilities_read_only_root_filesystem():
     assert re.fullmatch(r"\$\{SANDBOX_UID:-\d+\}:\$\{SANDBOX_GID:-\d+\}", SANDBOX["user"])
     assert "0:" not in SANDBOX["user"].replace("${SANDBOX_UID:-1000}", "")
     assert SANDBOX["pids_limit"] and SANDBOX["mem_limit"]
+
+
+# -- the proxy container (deploy/sandbox/proxy.Dockerfile; why it's a container: Sai's #31 review) --
+
+
+def test_the_proxy_and_sandbox_share_the_socket_through_a_named_volume_not_a_host_path():
+    # A host directory is what broke on macOS: a socket made on the Mac isn't connectable from
+    # Docker Desktop's VM. A named volume lives where the containers run, on every platform.
+    assert "proxy-socket" in COMPOSE["volumes"]
+    assert "proxy-socket:/run/ir" in PROXY["volumes"]
+    assert "proxy-socket:/run/ir:ro" in SANDBOX["volumes"]
+    assert not any("PROXY_DIR" in v or v.startswith("/tmp") for v in SANDBOX["volumes"])
+    assert SANDBOX["depends_on"]["proxy"]["condition"] == "service_healthy"
+
+
+def test_only_the_proxy_has_the_real_socket_and_it_has_nothing_else():
+    assert "/var/run/docker.sock:/var/run/docker.sock:ro" in PROXY["volumes"]
+    assert len(PROXY["volumes"]) == 2  # the real socket and its own socket's volume
+    assert PROXY["network_mode"] == "none"  # unix sockets only
+    assert PROXY["read_only"] is True
+    assert PROXY["cap_drop"] == ["ALL"] and PROXY["cap_add"] == ["CHOWN"]  # CHOWN: --socket-owner
+    assert "no-new-privileges:true" in PROXY["security_opt"]
+    assert not PROXY.get("privileged") and PROXY["pids_limit"] and PROXY["mem_limit"]
+
+
+def test_the_proxy_hands_its_socket_to_the_sandboxs_user():
+    assert PROXY["command"] == ["--socket-owner", SANDBOX["user"]]
+    assert '"--listen", "/run/ir/docker.sock"' in PROXY_DOCKERFILE
+    assert SANDBOX["environment"]["DOCKER_HOST"] == "unix:///run/ir/docker.sock"
+
+
+def test_the_proxy_image_pins_uv_locks_versions():
+    import tomllib
+
+    locked = {
+        p["name"]: p["version"] for p in tomllib.loads((REPO / "uv.lock").read_text())["package"]
+    }
+    pins = dict(re.findall(r"([a-z][a-z0-9-]*)==([0-9][^\s\\]*)", PROXY_DOCKERFILE))
+    assert {"pydantic", "pydantic-core", "pyyaml"} <= set(pins)
+    assert pins == {name: locked[name] for name in pins}
+
+
+def test_the_proxy_image_build_context_is_only_the_source_it_needs():
+    # Context is the repo root: without this, `.env`, `.venv` and state/ would be sent to the
+    # builder. Default-deny, then exactly the packages the Dockerfile copies.
+    lines = [x for x in PROXY_DOCKERIGNORE.splitlines() if x and not x.startswith("#")]
+    assert lines[0] == "*"
+    allowed = sorted(x for x in lines if x.startswith("!"))
+    assert allowed == ["!src/contracts/", "!src/executor/", "!src/obs/", "!src/security/"]
+    copied = sorted(re.findall(r"^COPY (src/\w+) ", PROXY_DOCKERFILE, re.M))
+    assert [f"!{c}/" for c in copied] == allowed
 
 
 def test_the_image_has_every_binary_the_validator_allows():
@@ -202,3 +257,89 @@ def test_main_records_the_isolation_and_warns_when_not_sandboxed(tmp_path, monke
         rec = EpisodeRecord.model_validate_json(episodes.read_text().splitlines()[0])
         assert rec.config["diagnostics_isolation"] == mode
         assert ("WARNING" in capsys.readouterr().err) is warned
+
+
+# -- the startup check (runner.check_sandbox; executor/__main__.py refuses to start on failure) ----
+
+
+class Scripted(CommandRunner):
+    """The real runner with run_argv answering one scripted outcome."""
+
+    def __init__(self, outcome: RunOutcome, **kw):
+        super().__init__(CommandValidator(), **kw)
+        self.outcome, self.calls = outcome, []
+
+    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None, env=None):
+        self.calls.append(list(argv))
+        return self.outcome
+
+
+def _completed(code=0, out="", err=""):
+    return RunOutcome(
+        "completed",
+        CommandResult(exit_code=code, stdout=out, stderr=err, truncated=False, duration_ms=1),
+    )
+
+
+def test_the_startup_check_asks_the_daemon_from_inside_the_sandbox():
+    runner = Scripted(_completed(out="29.1.0\n"), sandbox="ir-sandbox")
+    ok, detail = asyncio.run(runner.check_sandbox())
+    assert ok and detail == "docker 29.1.0 via the proxy"
+    # The same path every sandboxed diagnostic takes: docker exec into the sandbox, whose docker
+    # CLI only has the proxy's socket.
+    (argv,) = runner.calls
+    assert argv == runner.sandbox_argv(["docker", "version", "--format", "{{.Server.Version}}"], 15)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        _completed(1, err="Cannot connect to the Docker daemon at unix:///run/ir/docker.sock"),
+        _completed(0, out="   \n"),  # exit 0 with no version: not proof of a daemon
+        RunOutcome("failed", __import__("contracts").FailureInfo(reason="timeout")),
+    ],
+    ids=["cannot-connect", "empty", "timeout"],
+)
+def test_the_startup_check_fails_when_the_daemon_isnt_reachable(outcome):
+    ok, detail = asyncio.run(Scripted(outcome, sandbox="ir-sandbox").check_sandbox())
+    assert not ok and detail
+
+
+def test_without_a_sandbox_the_check_is_not_ok():
+    ok, _ = asyncio.run(Scripted(_completed(out="29.1.0")).check_sandbox())
+    assert not ok
+
+
+@pytest.mark.parametrize("check_ok", [False, True])
+def test_the_executor_refuses_to_start_when_the_sandbox_check_fails(
+    check_ok, tmp_path, monkeypatch
+):
+    import uvicorn
+
+    import executor.__main__ as entry
+    from config import get_settings
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APPROVAL_SIGNING_KEY", "ab" * 32)
+    monkeypatch.setenv("EXECUTOR_DEV_TOKEN", "t" * 32)
+    monkeypatch.setenv("DIAGNOSE_SANDBOX", "ir-sandbox")
+    monkeypatch.setenv("EXECUTOR_STATE_PATH", str(tmp_path / "state.sqlite3"))
+    monkeypatch.setattr("sys.argv", ["executor"])
+    get_settings.cache_clear()
+    monkeypatch.setattr(
+        CommandRunner,
+        "check_sandbox",
+        lambda self, timeout_s=15: asyncio.sleep(0, (check_ok, "docker 29 via the proxy")),
+    )
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app))
+    try:
+        if check_ok:
+            entry.main()
+            assert len(started) == 1
+        else:
+            with pytest.raises(SystemExit) as exc:
+                entry.main()
+            assert exc.value.code == 2 and started == []
+    finally:
+        get_settings.cache_clear()

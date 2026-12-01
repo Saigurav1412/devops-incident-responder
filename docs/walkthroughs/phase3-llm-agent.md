@@ -69,7 +69,7 @@ export EXECUTOR_DEV_TOKEN=$(uv run python -c "import secrets;print(secrets.token
 export EXECUTOR_URL=http://127.0.0.1:8080
 # The sandboxed setup every reported eval number should use (socket-proxy.md §4); the harness
 # records the executor's isolation mode with every episode and warns when it isn't "sandbox".
-mkdir -p /tmp/ir-proxy && uv run python -m executor.socket_proxy --listen /tmp/ir-proxy/docker.sock &
+# One compose command starts the proxy and the sandbox, both as containers (macOS and WSL2).
 SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
 export DIAGNOSE_SANDBOX=ir-sandbox
 uv run python -m executor --port 8080 & sleep 2

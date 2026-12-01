@@ -1,11 +1,10 @@
-"""Integration: diagnostics in the REAL sandbox container, behind the REAL socket proxy.
+"""Integration: diagnostics in the REAL sandbox container, behind the REAL socket proxy container.
 
-Needs the target stack and the sandbox container (deploy/sandbox/docker-compose.yml). This test
-starts the socket proxy itself, in the directory the sandbox mounts. Skipped unless
-RUN_DOCKER_TESTS=1:
+Needs the target stack and both containers of deploy/sandbox/docker-compose.yml (`ir-proxy` and
+`ir-sandbox`), as deployed: the tests use that proxy, not one of their own, so they cover the path
+the executor really uses on macOS and on WSL2. Skipped unless RUN_DOCKER_TESTS=1:
 
     ./target/up.sh
-    mkdir -p /tmp/ir-proxy
     SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
     RUN_DOCKER_TESTS=1 uv run pytest -v tests/test_sandbox_docker.py
 """
@@ -13,18 +12,15 @@ RUN_DOCKER_TESTS=1:
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
-import threading
-from pathlib import Path
 
 import pytest
 
 from contracts import DiagnoseRequest
 from executor import CommandRunner
-from executor.socket_proxy import serve
-from security import CommandValidator, load_policy
-from security.docker_api import DockerApiPolicy
+from security import CommandValidator
 
 from test_allowlist import ALLOWED  # every allowed diagnostic, as in test_runner_docker.py
 
@@ -37,8 +33,7 @@ pytestmark = [
 ]
 
 SANDBOX = os.environ.get("DIAGNOSE_SANDBOX", "ir-sandbox")
-PROXY_SOCKET = Path(os.environ.get("PROXY_DIR", "/tmp/ir-proxy")) / "docker.sock"
-UPSTREAM = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
+PROXY = "ir-proxy"
 HOST_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")}
 
 
@@ -53,49 +48,41 @@ def _host_docker(*args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _inspect(name: str) -> dict:
+    return json.loads(_host_docker("inspect", name).stdout)[0]
+
+
 @pytest.fixture(scope="module", autouse=True)
-def proxy():
-    """The real socket proxy at the path the sandbox mounts, on its own loop in a thread."""
-    running = _host_docker("inspect", "-f", "{{.State.Running}}", SANDBOX)
-    if running.stdout.strip() != "true":
-        pytest.skip(
-            f"sandbox container {SANDBOX} isn't running (deploy/sandbox/docker-compose.yml)"
-        )
-    loop = asyncio.new_event_loop()
-    started, box = threading.Event(), {}
+def deployed():
+    """Both containers up, as `docker compose -f deploy/sandbox/docker-compose.yml up -d` leaves them."""
+    for name in (PROXY, SANDBOX):
+        running = _host_docker("inspect", "-f", "{{.State.Running}}", name)
+        if running.stdout.strip() != "true":
+            pytest.skip(f"{name} isn't running (deploy/sandbox/docker-compose.yml)")
 
-    def run():
-        asyncio.set_event_loop(loop)
-        box["server"] = loop.run_until_complete(
-            serve(PROXY_SOCKET, UPSTREAM, DockerApiPolicy(load_policy()))
-        )
-        started.set()
-        loop.run_forever()
-        # Clean shutdown, so `-W error` sees no unclosed sockets or loop (Sai's #30 nit).
-        box["server"].close()
-        loop.run_until_complete(box["server"].wait_closed())
-        pending = asyncio.all_tasks(loop)
-        for task in pending:
-            task.cancel()
-        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-        loop.run_until_complete(loop.shutdown_asyncgens())
-        loop.close()
 
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    assert started.wait(10), "proxy didn't start"
-    # Deployed, the proxy and the sandbox run as the same user (SANDBOX_UID=$(id -u)), so the
-    # 0600 socket just works. When the test itself runs as root (a CI or cloud box), hand the
-    # socket to the sandbox's uid, as that same-user deployment would have it.
-    if os.geteuid() == 0:
-        user = _host_docker("inspect", "-f", "{{.Config.User}}", SANDBOX).stdout.strip()
-        uid, _, gid = user.partition(":")
-        if uid.isdigit() and uid != "0":
-            os.chown(PROXY_SOCKET, int(uid), int(gid or uid))
-    yield
-    loop.call_soon_threadsafe(loop.stop)
-    t.join(10)
-    assert not t.is_alive(), "proxy thread didn't stop"
+def test_the_executors_startup_check_passes():
+    ok, detail = asyncio.run(RUNNER.check_sandbox())
+    assert ok, detail
+    assert detail.startswith("docker ") and detail.endswith("via the proxy")
+
+
+def test_the_proxy_container_is_locked_down():
+    host = _inspect(PROXY)["HostConfig"]
+    assert host["NetworkMode"] == "none"
+    assert host["ReadonlyRootfs"] is True
+    assert host["CapDrop"] == ["ALL"] and host["CapAdd"] == ["CAP_CHOWN"]
+    assert "no-new-privileges:true" in host["SecurityOpt"]
+
+
+def test_the_proxy_socket_is_the_sandbox_users_only_and_the_sandbox_cant_replace_it():
+    user = _inspect(SANDBOX)["Config"]["User"]
+    uid, _, gid = user.partition(":")
+    listing = _host_docker("exec", PROXY, "ls", "-ln", "/run/ir/docker.sock").stdout.split()
+    mode, _, owner, group = listing[:4]
+    assert mode == "srw-------" and (owner, group) == (uid, gid or uid), listing
+    mounts = {m["Destination"]: m for m in _inspect(SANDBOX)["Mounts"]}
+    assert mounts["/run/ir"]["Type"] == "volume" and mounts["/run/ir"]["RW"] is False
 
 
 RUNNER = CommandRunner(CommandValidator(), sandbox=SANDBOX)
