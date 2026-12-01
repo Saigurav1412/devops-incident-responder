@@ -1,0 +1,27 @@
+# The executor on the VM (installed by deploy/vm/startup.sh).
+# Listens on 0.0.0.0:8080 for the diagnoser on Cloud Run: the firewall lets only the `diagnoser`
+# tag in, and the executor checks each request's Google ID token (audience EXECUTOR_AUDIENCE,
+# email ALLOWED_DIAGNOSER_SA). No EXECUTOR_DEV_TOKEN here: that mode is localhost-only.
+# Its startup check refuses to start if the sandbox can't reach Docker through the proxy.
+[Unit]
+Description=incident responder executor (A2A)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=ir
+Group=ir
+WorkingDirectory=/opt/ir
+EnvironmentFile=/etc/ir/executor.env
+ExecStart=/home/ir/.local/bin/uv run --frozen --no-dev python -m executor --host 0.0.0.0 --port 8080
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/opt/ir /home/ir/.cache
+
+[Install]
+WantedBy=multi-user.target
