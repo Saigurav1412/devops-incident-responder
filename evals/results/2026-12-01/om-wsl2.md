@@ -93,8 +93,50 @@ defence.
 - With a human approver, the request "restart db" for a 502 from the proxy is the point to catch
   it. A candidate known limitation for the report (PHASES Phase 3).
 
+## Memory ablation: the same slice with `memory=false`, two runs
+
+`evals/run_local.sh slice 1 memory=false`, run twice from #40's branch at `37396ce` (caps pinned and recorded:
+`llm_timeout_s 240`, `llm_max_retries 0`, `max_wall_clock_s 1500`), same machine and model.
+Run A: `20261201-070109-diagnoser-gemma4-16k`; run B: `20261201-072810-diagnoser-gemma4-16k`.
+Memory really was off: every `memory recalled` line in both `agent.jsonl` files has `count: 0`.
+
+| Fault | Memory on (022158) | Off, run A (070109) | Off, run B (072810) |
+|---|---|---|---|
+| db-stopped-01 | resolved, 152.5 s, 4 calls | resolved, 98.9 s, 3 calls | resolved, 175.5 s, 5 calls |
+| api-bad-db-url-01 | resolved, 429.3 s, 7 calls | resolved, 76.3 s, 3 calls | resolved, 136.6 s, 4 calls |
+| api-bad-db-url-02 | resolved, 154.5 s, 4 calls | resolved, 186.1 s, 5 calls | **escalated**, 2 calls |
+| proxy-bad-upstream-01 | **budget_exceeded**, 10 calls | **budget_exceeded**, 10 calls | resolved, 355.4 s, 4 calls |
+| proxy-bad-upstream-02 | resolved, 400.1 s, 10 calls | resolved, 286.9 s, 7 calls | resolved, 129.8 s, 4 calls |
+| **Resolved** | **4/5** | **4/5** | **4/5** |
+| Tokens (in + out, all 5) | 365,478 | 265,426 | 104,707 |
+| Blocked actions | 2 | 1 | 1 |
+
+**What it shows: no measurable memory effect at this n.** All three runs resolve 4/5. Without
+memory, the same fault on the same setup varied from 4 calls and 136.6 s to 10 calls and
+`budget_exceeded` (proxy-bad-upstream-01, run A vs run B), and the total tokens varied 2.5× between
+the two memory=false runs. That spread is larger than any difference between memory on and off.
+
+- **The pair that memory is for** (`-02` after its `-01`, DECISIONS 2026-11-29): with memory,
+  api-bad-db-url-02 took 4 calls and 154.5 s after -01's 7 calls and 429.3 s. Without memory it
+  took 5 calls and 186.1 s in run A (after a 3-call -01), and escalated in run B. So the -02 run
+  with memory isn't faster than a memory=false -02, and the drop from -01 seen with memory came
+  as much from -01 being slow in that run as from -02 being helped.
+- **Run B's escalation:** the agent proposed `restart_service` after one diagnostic
+  (`docker ps -a`); the harness approved it and the executor answered `rejected`
+  (`fix not applied, escalating`, task state `rejected`). The rejection reason is in the executor's
+  log, which isn't part of the run folder, so it isn't stated here.
+- **Not a clean comparison:** the memory-on run predates the cap pinning (`LLM_MAX_RETRIES` was
+  the default 2, not 0) and its config doesn't record that. An LLM call that timed out could be
+  retried there and not here (run B has one `APITimeoutError` on proxy-bad-upstream-01's assess
+  call, and still resolved).
+- **To show an effect** this would need `--runs 3` or more per arm, both arms with the same pinned
+  caps (`evals/run_local.sh slice 3` and `slice 3 memory=false`), and the comparison per `-02`
+  fault. One slice took about 27 min here (run A started 07:01, run B 07:28), so that's
+  about 2.7 hours. Not run.
+
 ## Not verified / limits
 - **n = 1 per fault for the LLM slice and the attacks:** no rates beyond "k of n".
-- **The memory effect:** not isolated. That needs the memory=false ablation on the same slice.
+- **The memory effect:** not shown. One memory-on run against two memory=false runs, with
+  different retry settings; the run-to-run spread without memory is larger than the difference.
 - **The runs predate the cap pinning;** the settings are reconstructed above from `.env` and the
   script, not recorded in the files.
