@@ -89,3 +89,9 @@
 - Verified by: Om's live Docker tests and my probes on my Mac against the real daemon (#30), his live sandbox tests on my Mac (#31), a live scripted attack run (#27), 8 mutation checks, and moby's source for `BoolValue`.
 - Went wrong: nothing broke on our side. But #31's sandbox, verified on WSL only, can't reach the proxy on macOS (14/38 pass): a socket on the Mac isn't reachable from Docker Desktop's VM.
 - Went right: testing on the other platform found what neither person's environment showed; a 2-minute socat probe turned "it doesn't work" into a concrete fix suggestion.
+
+## 2026-11-30 (day to 23:47) — #31 re-test, branch protection, gemma + gpt-5.4-mini slices, #37 recall fix, reviews of #39–#41
+- AI-generated (Claude Code): #36 and #37 (code, tests, DECISIONS row), the results write-ups (#37, #42), the PHASES tick (#38), the run scripts (scratch), and the review drafts for #31/#34/#39/#40/#41 (I chose what to post).
+- Verified by: live sandboxed runs on my Mac (gemma 3/5, gpt-5.4-mini 3/5, $0.40), `agent.jsonl` recall lines, 5 mutations on #37, dry runs of Om's scripts with fake gcloud/openssl and planted secrets, secrets grep against the real values.
+- Went wrong: my test data for recall was captured seconds into each fault, so it missed `api:unhealthy` (the live run found it); a PR claim (a mutation) was written before it was run (ran it after); `.env` stayed world-readable after `chmod` (caught when checking).
+- Learned: gpt-5.4-mini is ~30x faster than gemma4 but fails the same kinds of fault, so speed isn't correctness.
