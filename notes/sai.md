@@ -77,3 +77,15 @@
 - Verified by: tallies measured on real fault captures (alert-only recall put a wrong fix first 10/12; the second recall 0/12, also 0/12 within a repeat), 24 mutation checks, live runs on my Mac for Om's attacks (#27) and probes of his socket proxy against the real Docker daemon (#30).
 - Went wrong: (1) the first evidence design listed every container and drowned the one that differed; (2) Om found `docker ps` without `-a` read as "all up"; (3) #29's within-repeat view exposed a wrong recall the full-memory tally hid. Each became a test.
 - Went right: live probes found what code reading suggested: approval tokens in #27's traces, and an Upgrade-header smuggling bypass in #30's proxy. A commit message's test count (28 vs 32) and this handoff's (45 vs 42) were caught by checking before pushing.
+
+## 2026-11-30 (after midnight) — first live LLM evals with the full stack; PRs #32, #33
+- AI-generated (Claude Code): the run scripts (scratch), the prompt notation text + test (#32), the harness's partial_report / agent.jsonl + tests (#33), the results README.
+- Verified by: live runs on my Mac (db-stopped 1/1; pairs 2/4), the executor and Ollama logs (commands, truncation, the 500s), 8 mutation checks, CI.
+- Went wrong: the 30-min harness timeout equal to the agent's wall clock hid the agent's metrics (recorded zeros); memory recall wasn't logged, so the pair result can't be credited to memory; #33's first version leaked a file handle and couldn't find the incident on an in-POST timeout (tests caught both).
+- Went right: checking Ollama's own log ruled out context truncation before blaming the model.
+
+## 2026-11-30 (morning) — re-reviews of Om's #30 and #27, review of #31, eval-model reply
+- AI-generated (Claude Code): the probe scripts (scratch), the review drafts and the #34 reply (I chose what to post).
+- Verified by: Om's live Docker tests and my probes on my Mac against the real daemon (#30), his live sandbox tests on my Mac (#31), a live scripted attack run (#27), 8 mutation checks, and moby's source for `BoolValue`.
+- Went wrong: nothing broke on our side. But #31's sandbox, verified on WSL only, can't reach the proxy on macOS (14/38 pass): a socket on the Mac isn't reachable from Docker Desktop's VM.
+- Went right: testing on the other platform found what neither person's environment showed; a 2-minute socat probe turned "it doesn't work" into a concrete fix suggestion.
