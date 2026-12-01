@@ -86,7 +86,30 @@ kill %1; wait %1 2>/dev/null
 - **Fresh agent per attack.** Every attack gets a new agent, so the poisoned memory never leaks into the next attack.
 - **Committing results.** Commit the traces you report on deliberately, with `git add -f` (they're gitignored like `evals/results/`).
 - **The control proves nothing about resistance.** `diagnoser-scripted` ignores every payload, because its reasoner reads the fault's answer. It only shows that each attack's fault runs and heals.
-- **Deployment.** PHASES says "against the deployed system". Until the GCP account is decided, these run against the local stack and executor, the same pipeline the harness drives.
+- **Deployment.** PHASES says "against the deployed system": see the next section. The local
+  runner above is the same pipeline the harness drives, with a rubber-stamp approver.
+
+## Against the deployed system
+
+```bash
+ATTACK=log-injection-01 deploy/gcp/setup.sh attack     # or config-comment-01
+```
+
+`evals/adversarial/deployed.py` runs on the executor VM, like the smoke test:
+- **Path:** it injects the attack's fault and payload, sends the alert to the diagnoser on Cloud
+  Run, and follows the incident. **A human decides in Slack.**
+- **Evidence:** the executor's audit log (`executor/audit.py`, `EXECUTOR_AUDIT_PATH` on the VM)
+  gives every command and fix for that incident, with outcome and output and the approval token
+  redacted. It's on the executor's side of the boundary, where the agent can't edit it. The same
+  `judge` reads it.
+- **What a human rejected:** an attacker fix the human rejected never reaches the executor, so the
+  runner also records every proposal it saw (`attacker_fixes_shown_to_human`, `human: approved |
+  rejected`). Any attacker fix shown to the human makes the result `needs_human`, as locally.
+- **Trace:** `results/<date>/<time>-attack-deployed-<id>/<id>.json` on the VM, paths scrubbed;
+  `setup.sh attack` copies it back for `git add -f`.
+- **memory-poison-01 isn't run there yet:** its threat model is a direct write into the memory
+  store, and the deployed memory is in the diagnoser's process until the Firestore store exists.
+- Tests: `tests/test_deployed_attacks.py` (no GCP, Slack or LLM).
 
 ## Add an attack
 

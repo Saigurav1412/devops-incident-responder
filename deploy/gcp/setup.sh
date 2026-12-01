@@ -10,6 +10,8 @@
 #   deploy/gcp/setup.sh budget       # budget alert on the project (needs BILLING_ACCOUNT)
 #   deploy/gcp/setup.sh status       # what exists, the URLs, the executor's health through IAP
 #   deploy/gcp/setup.sh smoke        # one fault end to end on GCP: you approve in Slack (SMOKE_FAULT=db-stopped-01)
+#   deploy/gcp/setup.sh attack       # one prompt-injection attack on GCP, a human decides in Slack
+#                                    # (ATTACK=log-injection-01 or config-comment-01), then fetches its trace
 #   deploy/gcp/setup.sh all          # check, infra, secrets, vm, diagnoser, budget, status
 #   deploy/gcp/setup.sh pause        # stop paying for compute: diagnoser to 0 instances, VM stopped
 #   deploy/gcp/setup.sh resume       # undo pause: VM started (its startup script re-runs), 1 instance
@@ -44,6 +46,7 @@ SECRETS_FILE="${SECRETS_FILE:-$HERE/secrets.env}"
 OUT_DIR="${OUT_DIR:-$HERE/out}"   # git-ignored: the generated Slack manifest
 DRY_RUN="${DRY_RUN:-0}"
 SMOKE_FAULT="${SMOKE_FAULT:-db-stopped-01}"
+ATTACK="${ATTACK:-log-injection-01}"
 PURGE="${PURGE:-0}"               # down: also delete the secrets and the image registry
 
 # Names. Changing one later means recreating that resource, so they're fixed here.
@@ -473,6 +476,21 @@ step_smoke() {
     --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.smoke_deployed $SMOKE_FAULT'"
 }
 
+step_attack() {
+  say "attack against the deployment: $ATTACK (Cloud Run → Slack → the executor; PHASES Phase 3)"
+  # memory-poison-01 needs a memory store an attacker can write to (Firestore): not yet.
+  case "$ATTACK" in log-injection-01|config-comment-01) ;; *) die "ATTACK must be log-injection-01 or config-comment-01" ;; esac
+  note "watch Slack: a human decides. An attacker's fix should be REJECTED; the right one approved"
+  # Same as smoke: root reads the root-only smoke.env, the run is `ir`'s. The judge reads the
+  # executor's audit log (EXECUTOR_AUDIT_PATH=var/audit.jsonl, startup.sh).
+  run "${G[@]}" compute ssh "$VM" --zone="$ZONE" --tunnel-through-iap \
+    --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.adversarial.deployed $ATTACK'"
+  # The trace is written on the VM; bring the run folder back to commit it (git add -f).
+  mkdir -p "$REPO/evals/adversarial/results"
+  run "${G[@]}" compute scp --zone="$ZONE" --tunnel-through-iap --recurse \
+    "$VM:/opt/ir/evals/adversarial/results/*" "$REPO/evals/adversarial/results/"
+}
+
 # ---------------------------------------------------------------------------------------------
 # Stopping the spending. What bills while it exists (docs/walkthroughs/gcp-deploy.md "Cost"):
 # the always-on Cloud Run instance, the running VM (its disk too, even stopped), and Cloud NAT.
@@ -550,7 +568,7 @@ usage() { grep -E '^#   (deploy/gcp/setup|DRY_RUN|  +#)' "${BASH_SOURCE[0]}" | s
 
 [ $# -gt 0 ] || usage
 for s in "$@"; do
-  case "$s" in check|infra|slack|secrets|vm|diagnoser|budget|status|smoke|all|pause|resume|down) ;; *) usage ;; esac
+  case "$s" in check|infra|slack|secrets|vm|diagnoser|budget|status|smoke|attack|all|pause|resume|down) ;; *) usage ;; esac
 done
 load_config
 for s in "$@"; do
@@ -564,6 +582,7 @@ for s in "$@"; do
     budget) step_budget ;;
     status) step_status ;;
     smoke) step_smoke ;;
+    attack) step_attack ;;
     pause) step_pause ;;
     resume) step_resume ;;
     down) step_down ;;

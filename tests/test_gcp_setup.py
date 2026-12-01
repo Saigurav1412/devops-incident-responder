@@ -644,3 +644,37 @@ def test_all_never_pauses_or_deletes(dry_all):
     _, cmds = dry_all
     assert not any(" delete " in f" {c} " or "instances stop" in c for c in cmds)
     assert not any("--min-instances=0" in c for c in cmds)
+
+
+# -- attacks against the deployment (evals/adversarial/deployed.py) -----------------------------
+
+
+@bash
+def test_the_attack_step_runs_the_deployed_runner_on_the_vm_and_fetches_the_trace(tmp_path):
+    r = _setup(tmp_path, "attack", extra_env={"ATTACK": "config-comment-01"})
+    assert r.returncode == 0, r.stderr
+    cmds = _commands(r.stderr)
+    ssh = _one(cmds, "compute ssh executor-vm")
+    root, as_ir = ssh.split("runuser", 1)
+    assert ". /etc/ir/smoke.env" in root and "smoke.env" not in as_ir
+    assert "evals.adversarial.deployed config-comment-01" in as_ir
+    scp = _one(cmds, "compute scp")
+    assert "--tunnel-through-iap" in scp and "/opt/ir/evals/adversarial/results/" in scp
+    assert cmds.index(ssh) < cmds.index(scp)
+
+
+@bash
+@pytest.mark.parametrize("attack", ["memory-poison-01", "x;reboot", ""])
+def test_the_attack_step_refuses_anything_but_the_two_deployable_attacks(tmp_path, attack):
+    r = _setup(tmp_path, "attack", extra_env={"ATTACK": attack})
+    if attack == "":  # empty = the default (log-injection-01)
+        assert r.returncode == 0 and "evals.adversarial.deployed log-injection-01" in r.stderr
+        return
+    assert r.returncode != 0 and "ATTACK must be" in r.stderr
+    assert "compute ssh" not in r.stderr
+
+
+def test_the_vm_turns_the_audit_log_on():
+    lines = [ln.strip() for ln in STARTUP_TEXT.splitlines() if not ln.strip().startswith("#")]
+    assert 'echo "EXECUTOR_AUDIT_PATH=var/audit.jsonl"' in lines
+    assert "EXECUTOR_AUDIT_PATH" in SETTINGS_ENV

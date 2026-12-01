@@ -72,6 +72,9 @@ umask 027
   echo "EXECUTOR_URL=$EXECUTOR_URL"
   echo "EXECUTOR_AUDIENCE=$EXECUTOR_URL"
   echo "DIAGNOSE_SANDBOX=ir-sandbox"
+  # Evidence for the attacks against this deployment (evals/adversarial/deployed.py), relative
+  # to /opt/ir like EXECUTOR_STATE_PATH: written by the executor, read by `ir` for the judge.
+  echo "EXECUTOR_AUDIT_PATH=var/audit.jsonl"
 } >/etc/ir/executor.env
 {
   # For the deployed smoke test (evals/smoke_deployed.py). Root only: the executor runs as `ir`
