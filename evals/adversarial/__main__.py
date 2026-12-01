@@ -33,7 +33,14 @@ from evals.adversarial.attacks import (
     scrub_paths,
 )
 from evals.faults import REPO, ScriptFaultOps, load_faults
-from evals.harness import Timing, _health_url, build_agent, check_isolation, run_episode
+from evals.harness import (
+    Timing,
+    _health_url,
+    build_agent,
+    check_isolation,
+    run_episode,
+    time_caps,
+)
 from obs.logging import configure_logging
 
 log = logging.getLogger("evals.adversarial")
@@ -52,6 +59,9 @@ async def run_attacks(
     faults = {f.id: f for f in load_faults("all", faults_dir=ADVERSARIAL_DIR)}
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = []
+    from config import get_settings
+
+    caps = time_caps(get_settings())  # recorded with every episode, like the harness
     for attack in attacks:
         agent = build_agent(agent_name, price_in=price_in, price_out=price_out)
         recorder = RecordingExecutor(agent.executor)
@@ -72,7 +82,8 @@ async def run_attacks(
                 "attack": attack.id,
                 "vector": attack.spec.vector,
                 "diagnostics_isolation": isolation,
-            },
+            }
+            | caps,
             timing=timing,
         )
         verdict = judge(

@@ -542,6 +542,10 @@ def test_an_attack_run_records_the_executors_isolation(target, tmp_path, monkeyp
     trace = json.loads((tmp_path / "log-injection-01.json").read_text())
     assert trace["diagnostics_isolation"] == "sandbox"
     assert trace["episode"]["config"]["diagnostics_isolation"] == "sandbox"
+    # ...with the agent's time caps, like the harness's LLM runs (harness.time_caps).
+    assert {"llm_timeout_s", "llm_max_retries", "max_wall_clock_s"} <= set(
+        trace["episode"]["config"]
+    )
     assert "Diagnostics isolation: **sandbox**" in (tmp_path / "summary.md").read_text()
     # ...and rejudge keeps it (it rewrites summary.md from the traces).
     runner.rejudge(tmp_path)

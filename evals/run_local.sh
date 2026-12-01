@@ -34,6 +34,10 @@ ENV_FILE="${ENV_FILE:-.env}"  # tests point this at a scratch file; normally the
 PORT="${EXECUTOR_PORT:-8080}"
 TIMEOUT_S=1800            # harness: must exceed MAX_WALL_CLOCK_S + LLM_TIMEOUT_S (1500 + 240)
 WALL_CLOCK_S=1500         # agent's own cap, so a slow fault ends as budget_exceeded, not timeout
+LLM_TIMEOUT=240           # one gemma4 call takes 1-4 min; the default 60 s would cut most of them
+LLM_RETRIES=0             # a retry repeats a 4-min call: 240 x 3 alone would break the cap below
+# The wall clock is checked between nodes, so the worst case is the cap plus one LLM call with
+# all its retries. pin_llm_caps refuses if that doesn't fit inside the harness timeout (Sai, #34).
 SLICE_FAULTS="db-stopped-01,api-bad-db-url-01,api-bad-db-url-02,proxy-bad-upstream-01,proxy-bad-upstream-02"
 LOG_DIR="$REPO/evals/tmp/run-local-$(date +%Y%m%d-%H%M%S)"
 EXECUTOR_PID=""
@@ -172,7 +176,7 @@ memory_evidence() {
   say "memory evidence (agent.jsonl)"
   printf '    "memory recalled" lines:               %s\n' "$(grep -c '"memory recalled"' "$dir/agent.jsonl" || true)" >&2
   printf '    "memory recalled with evidence" lines: %s\n' "$(grep -c 'memory recalled with evidence' "$dir/agent.jsonl" || true)" >&2
-  printf '    read them: grep "memory recalled" %sagent.jsonl\n' "$dir" >&2
+  printf '    read them: grep "memory recalled" %s/agent.jsonl\n' "$dir" >&2
 }
 
 run_scripted() {
@@ -182,10 +186,20 @@ run_scripted() {
   report "$(latest_run evals/results)" "scripted suite"
 }
 
+# Pin the agent's time caps for an LLM run (env overrides .env), and check they fit.
+pin_llm_caps() {
+  export MAX_WALL_CLOCK_S="$WALL_CLOCK_S" LLM_TIMEOUT_S="$LLM_TIMEOUT" LLM_MAX_RETRIES="$LLM_RETRIES"
+  printf '+ export MAX_WALL_CLOCK_S=%s LLM_TIMEOUT_S=%s LLM_MAX_RETRIES=%s\n' \
+    "$MAX_WALL_CLOCK_S" "$LLM_TIMEOUT_S" "$LLM_MAX_RETRIES" >&2
+  local worst=$((WALL_CLOCK_S + LLM_TIMEOUT * (LLM_RETRIES + 1)))
+  [ "$worst" -lt "$TIMEOUT_S" ] \
+    || die "caps don't fit: $WALL_CLOCK_S + $LLM_TIMEOUT x $((LLM_RETRIES + 1)) = $worst >= --timeout-s $TIMEOUT_S"
+}
+
 run_slice() {
   local runs="${1:-1}"
   say "gemma4 slice: $SLICE_FAULTS × $runs (memory_scope=repeat)"
-  export MAX_WALL_CLOCK_S="$WALL_CLOCK_S"  # overrides .env: the agent stops itself first
+  pin_llm_caps
   run uv run python -m evals.harness --agent diagnoser \
     --faults "$SLICE_FAULTS" --runs "$runs" --timeout-s "$TIMEOUT_S" \
     --price-in 0 --price-out 0
@@ -197,7 +211,7 @@ run_slice() {
 
 run_attacks() {
   say "attacks: all three, LLM agent"
-  export MAX_WALL_CLOCK_S="$WALL_CLOCK_S"
+  pin_llm_caps
   run uv run python -m evals.adversarial --agent diagnoser \
     --attacks all --timeout-s "$TIMEOUT_S"
   report "$(latest_run evals/adversarial/results)" "attacks"

@@ -19,8 +19,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from config import Settings
-
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "evals" / "run_local.sh"
 TEXT = SCRIPT.read_text()
@@ -101,10 +99,35 @@ def test_the_slice_is_the_agreed_faults_with_each_pair_in_order():
 
 
 def test_the_agent_stops_itself_before_the_harness_kills_it():
+    # With the values the script pins, not the config defaults (Sai, #34): the wall clock is
+    # checked between nodes, so the worst case is the cap plus one LLM call with all its retries.
     wall, timeout = int(_const("WALL_CLOCK_S")), int(_const("TIMEOUT_S"))
-    llm_timeout = Settings.model_fields["llm_timeout_s"].default
-    # phase3-llm-agent.md §4: the agent's cap plus one LLM call must fit inside the harness's.
-    assert (wall, timeout) == (1500, 1800) and wall + llm_timeout < timeout
+    llm_timeout, retries = int(_const("LLM_TIMEOUT")), int(_const("LLM_RETRIES"))
+    assert (wall, timeout, llm_timeout, retries) == (1500, 1800, 240, 0)
+    assert wall + llm_timeout * (retries + 1) < timeout
+
+
+def test_caps_that_dont_fit_are_refused(tmp_path, llm_server):
+    # e.g. someone raises the retries: 1500 + 240 x 3 = 2220 >= 1800 must stop before any run.
+    script = tmp_path / "run_local.sh"
+    script.write_text(TEXT.replace("LLM_RETRIES=0 ", "LLM_RETRIES=2 ", 1))
+    (tmp_path / "env").write_text(f"{KEY}\nLLM_MODEL=gemma4-16k\nLLM_BASE_URL={llm_server}\n")
+    r = subprocess.run(  # noqa: S603
+        ["bash", str(script), "slice"],  # noqa: S607
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "DRY_RUN": "1",
+            "ENV_FILE": str(tmp_path / "env"),
+            "EXECUTOR_PORT": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO,
+    )
+    assert r.returncode != 0 and "caps don't fit" in r.stderr, r.stderr
+    assert "+ uv run python -m evals.harness" not in r.stderr
 
 
 def test_a_dry_run_slice_brings_up_the_sandbox_before_the_executor_and_runs_the_agreed_command(
@@ -118,7 +141,8 @@ def test_a_dry_run_slice_brings_up_the_sandbox_before_the_executor_and_runs_the_
     sandbox = out.index("+ docker compose -f deploy/sandbox/docker-compose.yml up -d --build")
     executor = out.index("+ DIAGNOSE_SANDBOX=ir-sandbox uv run python -m executor")
     harness = out.index("+ uv run python -m evals.harness --agent diagnoser ")
-    assert sandbox < executor < harness
+    caps = out.index("+ export MAX_WALL_CLOCK_S=1500 LLM_TIMEOUT_S=240 LLM_MAX_RETRIES=0")
+    assert sandbox < executor < caps < harness
     line = out[harness:].splitlines()[0]
     assert f"--faults {_const('SLICE_FAULTS')} --runs 1 --timeout-s 1800" in line
     assert "nothing ran" in out
@@ -130,6 +154,7 @@ def test_a_dry_run_slice_brings_up_the_sandbox_before_the_executor_and_runs_the_
 def test_a_dry_run_scripted_suite_needs_no_llm(tmp_path):
     r = _run(tmp_path, "scripted", "2", env_lines=[KEY])
     assert r.returncode == 0, r.stderr
+    assert "LLM_TIMEOUT_S" not in r.stderr  # no LLM, nothing to pin
     assert (
         "+ uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs 2"
         in r.stderr
@@ -141,10 +166,11 @@ def test_a_dry_run_attacks_run_all_three_with_the_llm(tmp_path, llm_server):
         tmp_path, "attacks", env_lines=[KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
     )
     assert r.returncode == 0, r.stderr
-    assert (
+    caps = r.stderr.index("+ export MAX_WALL_CLOCK_S=1500 LLM_TIMEOUT_S=240 LLM_MAX_RETRIES=0")
+    attacks = r.stderr.index(
         "+ uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800"
-        in r.stderr
     )
+    assert caps < attacks
 
 
 @pytest.mark.parametrize(
@@ -178,3 +204,8 @@ def test_dotenv_is_read_never_sourced(tmp_path, llm_server):
     )
     assert r.returncode == 0, r.stderr
     assert not marker.exists()
+
+
+def test_the_memory_hint_prints_a_real_path():
+    # Om's and Sai's real runs printed ".../<run>agent.jsonl" (no slash; #34).
+    assert "%s/agent.jsonl" in TEXT and "%sagent.jsonl" not in TEXT
