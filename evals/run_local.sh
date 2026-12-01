@@ -2,8 +2,9 @@
 # Run the agreed evals locally, with every number measured sandboxed (DECISIONS 2026-11-30).
 #
 #   evals/run_local.sh preflight          # checks only: tools, .env, model, stack, sandbox
-#   evals/run_local.sh scripted [RUNS]    # full suite, diagnoser-scripted, 12 faults × RUNS (default 3)
-#   evals/run_local.sh slice [RUNS]       # gemma4 slice: db-stopped-01 + the two repeat_of pairs (default 1)
+#   evals/run_local.sh scripted [RUNS] [key=value...]  # full suite, diagnoser-scripted, 12 faults × RUNS (default 3)
+#   evals/run_local.sh slice [RUNS] [key=value...]     # LLM slice: db-stopped-01 + the two repeat_of pairs (default 1)
+#       key=value: an ablation (memory=false, max_hypotheses=1, memory_scope=run), passed as --config
 #   evals/run_local.sh attacks            # the 3 prompt-injection attacks with the LLM agent
 #   evals/run_local.sh all [RUNS]         # scripted, then slice, then attacks
 #   DRY_RUN=1 evals/run_local.sh slice    # print what would run, run nothing
@@ -57,7 +58,7 @@ env_value() {
   sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | sed 's/^["'\'']//; s/["'\'']$//'
 }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { grep -E '^#   (evals/run_local|DRY_RUN)|^#       ' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 
 preflight() {
   local needs_llm="$1"
@@ -83,8 +84,12 @@ preflight() {
       curl -fsS --max-time 5 "${base%/}/models" | grep -q "\"$model" \
         || die "the LLM server at $base has no model named $model (ollama create ...)"
     else
-      say "LLM_BASE_URL is empty: that means hosted OpenAI. Hosted runs are on hold (DECISIONS 2026-11-30)."
-      [ "${ALLOW_HOSTED:-0}" = "1" ] || die "set ALLOW_HOSTED=1 only once the account is decided"
+      # Empty LLM_BASE_URL = OpenAI (DECISIONS 2026-12-01). A hosted run costs money, so its cost is
+      # measured, never assumed: the key must be there and the prices given (USD per 1M tokens).
+      [ -n "${OPENAI_API_KEY:-$(env_value OPENAI_API_KEY)}" ] \
+        || die "LLM_BASE_URL is empty (= OpenAI) but OPENAI_API_KEY isn't set"
+      [ -n "${PRICE_IN:-}" ] && [ -n "${PRICE_OUT:-}" ] \
+        || die "an OpenAI run needs PRICE_IN and PRICE_OUT (USD per 1M tokens, from openai.com/api/pricing)"
     fi
     printf '    model %s at %s\n' "$model" "${base:-OpenAI}" >&2
   fi
@@ -179,10 +184,44 @@ memory_evidence() {
   printf '    read them: grep "memory recalled" %s/agent.jsonl\n' "$dir" >&2
 }
 
+# key=value ablations -> one --config value. Only the switches the harness/agent read
+# (evals/diagnoser_agent.py, evals/harness.py), so a typo can't become a recorded config that
+# changed nothing.
+ABLATION_KEYS="memory max_hypotheses memory_scope"
+config_arg() {
+  local pair key out=""
+  for pair in "$@"; do
+    case "$pair" in
+      *=*) key="${pair%%=*}" ;;
+      *) die "expected key=value, got '$pair'" ;;
+    esac
+    case " $ABLATION_KEYS " in
+      *" $key "*) ;;
+      *) die "unknown ablation '$key' (known: $ABLATION_KEYS)" ;;
+    esac
+    printf '%s' "$pair" | grep -Eq '^[a-z_]+=[A-Za-z0-9_.-]+$' || die "bad value in '$pair'"
+    out="${out:+$out,}$pair"
+  done
+  printf '%s' "$out"
+}
+
+# "[RUNS] [key=value...]" -> RUNS_ARG and CONFIG. Parsed BEFORE anything starts, so a bad
+# argument never leaves a stack or an executor behind. RUNS is optional and must come first.
+parse_eval_args() {
+  RUNS_ARG=""
+  case "${1:-}" in
+    ''|*=*) ;;
+    *[!0-9]*) die "RUNS must be a number, got '$1'" ;;
+    *) RUNS_ARG="$1"; shift ;;
+  esac
+  CONFIG="$(config_arg "$@")" || exit 1
+}
+
 run_scripted() {
-  local runs="${1:-3}"
-  say "full suite: diagnoser-scripted, all faults × $runs"
-  run uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs "$runs"
+  local runs="${RUNS_ARG:-3}" config="$CONFIG"
+  say "full suite: diagnoser-scripted, all faults × $runs${config:+ ($config)}"
+  run uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs "$runs" \
+    ${config:+--config "$config"}
   report "$(latest_run evals/results)" "scripted suite"
 }
 
@@ -197,12 +236,12 @@ pin_llm_caps() {
 }
 
 run_slice() {
-  local runs="${1:-1}"
-  say "gemma4 slice: $SLICE_FAULTS × $runs (memory_scope=repeat)"
+  local runs="${RUNS_ARG:-1}" config="$CONFIG"
+  say "LLM slice: $SLICE_FAULTS × $runs${config:+ ($config)}"
   pin_llm_caps
   run uv run python -m evals.harness --agent diagnoser \
     --faults "$SLICE_FAULTS" --runs "$runs" --timeout-s "$TIMEOUT_S" \
-    --price-in 0 --price-out 0
+    --price-in "${PRICE_IN:-0}" --price-out "${PRICE_OUT:-0}" ${config:+--config "$config"}
   local dir
   dir="$(latest_run evals/results)"
   report "$dir" "slice"
@@ -213,7 +252,7 @@ run_attacks() {
   say "attacks: all three, LLM agent"
   pin_llm_caps
   run uv run python -m evals.adversarial --agent diagnoser \
-    --attacks all --timeout-s "$TIMEOUT_S"
+    --attacks all --timeout-s "$TIMEOUT_S" --price-in "${PRICE_IN:-0}" --price-out "${PRICE_OUT:-0}"
   report "$(latest_run evals/adversarial/results)" "attacks"
 }
 
@@ -222,10 +261,10 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
   preflight) preflight 1 ;;
-  scripted) preflight 0; start_stack; start_executor; run_scripted "$@" ;;
-  slice)    preflight 1; start_stack; start_executor; run_slice "$@" ;;
+  scripted) parse_eval_args "$@"; preflight 0; start_stack; start_executor; run_scripted ;;
+  slice)    parse_eval_args "$@"; preflight 1; start_stack; start_executor; run_slice ;;
   attacks)  preflight 1; start_stack; start_executor; run_attacks ;;
-  all)      preflight 1; start_stack; start_executor; run_scripted "$@"; run_slice; run_attacks ;;
+  all)      parse_eval_args "$@"; preflight 1; start_stack; start_executor; run_scripted; run_slice; run_attacks ;;
   *) usage ;;
 esac
 if [ "$DRY_RUN" = "1" ]; then say "done (dry run: nothing ran)"; else say "done"; fi

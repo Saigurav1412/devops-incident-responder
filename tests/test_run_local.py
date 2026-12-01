@@ -179,9 +179,13 @@ def test_a_dry_run_attacks_run_all_three_with_the_llm(tmp_path, llm_server):
         ([], "no APPROVAL_SIGNING_KEY"),
         ([KEY], "LLM_MODEL isn't set"),
         ([KEY, "LLM_MODEL=gemma4-16k", "LLM_BASE_URL=http://127.0.0.1:1/v1"], "doesn't answer"),
-        ([KEY, "LLM_MODEL=gemma4-16k", "LLM_BASE_URL="], "Hosted runs are on hold"),
+        ([KEY, "LLM_MODEL=gpt-5.4-mini", "LLM_BASE_URL="], "OPENAI_API_KEY isn't set"),
+        (
+            [KEY, "LLM_MODEL=gpt-5.4-mini", "LLM_BASE_URL=", "OPENAI_API_KEY=sk-test"],
+            "needs PRICE_IN and PRICE_OUT",
+        ),
     ],
-    ids=["no-key", "no-model", "llm-down", "hosted-on-hold"],
+    ids=["no-key", "no-model", "llm-down", "openai-no-key", "openai-no-prices"],
 )
 def test_preflight_refuses_before_anything_starts(tmp_path, lines, why):
     r = _run(tmp_path, "slice", env_lines=lines)
@@ -209,3 +213,57 @@ def test_dotenv_is_read_never_sourced(tmp_path, llm_server):
 def test_the_memory_hint_prints_a_real_path():
     # Om's and Sai's real runs printed ".../<run>agent.jsonl" (no slash; #34).
     assert "%s/agent.jsonl" in TEXT and "%sagent.jsonl" not in TEXT
+
+
+# -- ablations and OpenAI runs (DECISIONS 2026-12-01: OpenAI is the hosted model) ------------
+
+
+def test_an_ablation_goes_to_the_harness_as_config(tmp_path, llm_server):
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, "slice", "1", "memory=false", env_lines=env)
+    assert r.returncode == 0, r.stderr
+    line = r.stderr[r.stderr.index("+ uv run python -m evals.harness --agent diagnoser ") :]
+    assert "--runs 1 " in line.splitlines()[0]
+    assert line.splitlines()[0].endswith("--config memory=false")
+
+
+def test_runs_are_optional_before_ablations_and_several_are_joined(tmp_path):
+    r = _run(tmp_path, "scripted", "memory=false", "max_hypotheses=1", env_lines=[KEY])
+    assert r.returncode == 0, r.stderr
+    assert (
+        "--agent diagnoser-scripted --faults all --runs 3 --config memory=false,max_hypotheses=1"
+        in r.stderr
+    )
+
+
+def test_no_ablation_means_no_config_flag(tmp_path):
+    r = _run(tmp_path, "scripted", "2", env_lines=[KEY])
+    assert r.returncode == 0 and "--config" not in r.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        (["memroy=false"], "unknown ablation 'memroy'"),
+        (["3", "memory"], "expected key=value"),
+        (["memory=$(id)"], "bad value"),
+        (["two"], "RUNS must be a number"),
+    ],
+    ids=["typo", "no-value", "shell-in-value", "runs-not-a-number"],
+)
+def test_bad_ablations_are_refused_before_anything_runs(tmp_path, args, why):
+    r = _run(tmp_path, "scripted", *args, env_lines=[KEY])
+    assert r.returncode != 0 and why in r.stderr, r.stderr
+    assert "+ " not in r.stderr  # refused before preflight: nothing started, nothing printed
+
+
+def test_an_openai_slice_records_the_given_prices(tmp_path):
+    r = _run(
+        tmp_path,
+        "slice",
+        env_lines=[KEY, "LLM_MODEL=gpt-5.4-mini", "LLM_BASE_URL=", "OPENAI_API_KEY=sk-test"],
+        extra_env={"PRICE_IN": "0.75", "PRICE_OUT": "4.50"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert "--price-in 0.75 --price-out 4.50" in r.stderr
+    assert "sk-test" not in r.stderr  # the key is checked, never printed

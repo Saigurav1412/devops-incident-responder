@@ -23,14 +23,16 @@ evals/run_local.sh preflight          # checks only: docker, uv, .env key, the L
 evals/run_local.sh scripted 3         # full suite: diagnoser-scripted, 12 faults × 3 (no LLM)
 evals/run_local.sh slice 1            # gemma4: db-stopped-01 + both repeat_of pairs; pins MAX_WALL_CLOCK_S=1500 LLM_TIMEOUT_S=240 LLM_MAX_RETRIES=0, --timeout-s 1800
 evals/run_local.sh attacks            # the 3 prompt-injection attacks with the LLM agent
+evals/run_local.sh slice 1 memory=false   # an ablation: any of memory=, max_hypotheses=, memory_scope= (passed as --config)
+PRICE_IN=0.75 PRICE_OUT=4.50 evals/run_local.sh slice 1   # on OpenAI: LLM_BASE_URL empty, OPENAI_API_KEY in .env, prices required
 DRY_RUN=1 evals/run_local.sh slice    # print every command, run none
 ```
 
 For LLM runs it pins the agent's time caps over `.env` and refuses if the worst case (the wall
 clock plus one LLM call with its retries) doesn't fit inside `--timeout-s`; every LLM result records
 the caps it ran with. It refuses before starting anything if `.env` has no `APPROVAL_SIGNING_KEY`, if `LLM_MODEL` is
-missing or the LLM server doesn't list it, or if `LLM_BASE_URL` is empty (hosted OpenAI: on hold
-until the account is decided; `ALLOW_HOSTED=1` overrides). `.env` is read as data, never sourced.
+missing or the LLM server doesn't list it, or, with `LLM_BASE_URL` empty (OpenAI), if `OPENAI_API_KEY` or
+`PRICE_IN`/`PRICE_OUT` is missing. Unknown ablation keys and bad arguments are refused first. `.env` is read as data, never sourced.
 Logs go to `evals/tmp/run-local-<time>/` (git-ignored). Tests: `tests/test_run_local.py`.
 
 Each run writes `evals/results/<date>/<run_id>/`:
