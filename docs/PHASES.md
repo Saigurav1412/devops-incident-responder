@@ -91,7 +91,7 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 ## Phase 4 — Deliverables · Dec 4–5 · together
 
 - [ ] README: setup, run, deploy, architecture diagram, **Capability-to-Code Map with line numbers (after freeze)**
-- [ ] Evaluation report (metrics with n and date, attacks, failure modes, cost)
+- [ ] Evaluation report (metrics with n and date, attacks, failure modes, cost) (draft 2026-12-01: `docs/EVAL_REPORT.md`, every number from a committed run; PENDING sections fill in after the full runs)
 - [ ] Slides (≥10, all five topics, plain wording)
 - [ ] Demo video 5–10 min: every claimed feature triggers, a guardrail engages, a redeploy shows memory surviving
 - [ ] Om's `PROCESS_LOG.md` and Sai's `PROCESS_LOG.md` (200–300 words each, individual)
