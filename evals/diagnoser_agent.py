@@ -260,6 +260,10 @@ class DiagnoserAgent:
         # measured if the harness times the episode out mid-run. None between episodes.
         self._inflight: tuple[Any, str | None] | None = None
         self._approval_wait = 0.0
+        # When the harness started waiting on the approval now pending, or None. partial_report()
+        # adds that wait in progress: a timeout during an approval wait would otherwise drop it
+        # (Om's #33 note; milliseconds with the automated approver, minutes with a human).
+        self._waiting_since: float | None = None
 
     def new_repeat(self) -> None:
         """Start a repeat with empty memory (memory_scope=repeat, the harness's default).
@@ -292,7 +296,7 @@ class DiagnoserAgent:
         app = create_service(deps, poster)
         # Known before the intake POST returns: in-process, that POST only returns once the
         # graph pauses or ends, so a slow LLM times out INSIDE it (live run 2026-11-30).
-        self._inflight, self._approval_wait = (app, None), 0.0
+        self._inflight, self._approval_wait, self._waiting_since = (app, None), 0.0, None
         token = self.settings.incident_api_token.get_secret_value()  # set by harness_settings
         secret = self.settings.slack_signing_secret.get_secret_value()
         auth = {"Authorization": f"Bearer {token}"}
@@ -329,6 +333,7 @@ class DiagnoserAgent:
                     break
                 if status["waiting_for_approval"]:
                     waiting_since = waiting_since or time.monotonic()
+                    self._waiting_since = waiting_since
                     pending = [
                         v
                         for _, m in poster.messages
@@ -355,7 +360,7 @@ class DiagnoserAgent:
                         # that is the agent's work, not waiting for a human. (Sai, #15 review.)
                         approval_wait += time.monotonic() - waiting_since
                         self._approval_wait = approval_wait
-                        waiting_since = None
+                        waiting_since = self._waiting_since = None
                         body, headers = signed_click(
                             secret, value, user_id=HARNESS_APPROVER, now=self.wall_clock()
                         )
@@ -372,7 +377,7 @@ class DiagnoserAgent:
             snapshot = await app.state.service.graph.aget_state(thread_config(incident_id))
             observations = snapshot.values.get("observations", [])
 
-        self._inflight = None
+        self._inflight, self._waiting_since = None, None
         return self._report(status["outcome"], status["budget"], observations, approval_wait)
 
     async def partial_report(self) -> AgentReport | None:
@@ -388,7 +393,10 @@ class DiagnoserAgent:
         if self._inflight is None:
             return None
         app, incident_id = self._inflight
-        self._inflight = None
+        approval_wait = self._approval_wait
+        if self._waiting_since is not None:
+            approval_wait += time.monotonic() - self._waiting_since  # the wait cut off mid-way
+        self._inflight, self._waiting_since = None, None
         graph = app.state.service.graph
         if incident_id is None:
             # Timed out inside the intake POST, before its answer named the incident. This app
@@ -404,7 +412,7 @@ class DiagnoserAgent:
         if budget is None:
             return None
         observations = snapshot.values.get("observations", [])
-        return self._report("open", budget.model_dump(), observations, self._approval_wait)
+        return self._report("open", budget.model_dump(), observations, approval_wait)
 
     def _report(
         self, outcome: str, budget: dict, observations: list, approval_wait: float
