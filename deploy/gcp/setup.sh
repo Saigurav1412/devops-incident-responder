@@ -2,7 +2,7 @@
 # Set up the project on GCP (Sai's account, DECISIONS 2026-12-01), one step at a time or all at once.
 #
 #   deploy/gcp/setup.sh check        # config + secrets files, gcloud login, project, billing
-#   deploy/gcp/setup.sh infra        # APIs, network (NAT, firewall, executor IP), Firestore, registry, accounts
+#   deploy/gcp/setup.sh infra        # APIs, network (ir-net, NAT, firewall, executor IP), Firestore, registry, accounts
 #   deploy/gcp/setup.sh slack        # print the Slack app manifest (the diagnoser URL is predictable)
 #   deploy/gcp/setup.sh secrets      # push secrets.env into Secret Manager, generate the two shared ones
 #   deploy/gcp/setup.sh vm           # create the executor VM (or update its metadata and re-run its startup)
@@ -11,6 +11,10 @@
 #   deploy/gcp/setup.sh status       # what exists, the URLs, the executor's health through IAP
 #   deploy/gcp/setup.sh smoke        # one fault end to end on GCP: you approve in Slack (SMOKE_FAULT=db-stopped-01)
 #   deploy/gcp/setup.sh all          # check, infra, secrets, vm, diagnoser, budget, status
+#   deploy/gcp/setup.sh pause        # stop paying for compute: diagnoser to 0 instances, VM stopped
+#   deploy/gcp/setup.sh resume       # undo pause: VM started (its startup script re-runs), 1 instance
+#   deploy/gcp/setup.sh down         # delete the service, VM, NAT and router (asks first; PURGE=1 also
+#                                    # deletes the secrets and the image registry)
 #   DRY_RUN=1 deploy/gcp/setup.sh all   # print every gcloud command, run none
 #
 # WHAT it builds (docs/walkthroughs/gcp-deploy.md has the picture):
@@ -19,7 +23,10 @@
 #     `diagnoser` reaches the VM's internal IP; everything else goes straight out (OpenAI, Slack).
 #   * GCE VM `executor-vm` (executor-sa): NO external IP (Cloud NAT for apt/Docker Hub/GitHub/PyPI,
 #     IAP for SSH), the target stack, the sandbox + socket proxy containers, the executor on :8080.
-#     Only the `diagnoser` tag may reach :8080 (firewall); the executor checks the Google ID token.
+#     The VM lives on its own network `ir-net`, so none of the `default` network's allow rules exist
+#     (`default-allow-internal` would open every port to the whole VPC). On ir-net only the
+#     `diagnoser` tag may reach :8080 and only IAP may reach :22, and a deny rule under those two
+#     closes both ports to everything else; the executor also checks the Google ID token.
 #   * Firestore (Native), Artifact Registry `ir`, Secret Manager, a budget alert.
 #
 # WHY a script, not console clicks: Sai should only have to paste keys, every step can be re-run
@@ -37,14 +44,17 @@ SECRETS_FILE="${SECRETS_FILE:-$HERE/secrets.env}"
 OUT_DIR="${OUT_DIR:-$HERE/out}"   # git-ignored: the generated Slack manifest
 DRY_RUN="${DRY_RUN:-0}"
 SMOKE_FAULT="${SMOKE_FAULT:-db-stopped-01}"
+PURGE="${PURGE:-0}"               # down: also delete the secrets and the image registry
 
 # Names. Changing one later means recreating that resource, so they're fixed here.
 SERVICE=diagnoser
 VM=executor-vm
 VM_IP_NAME=executor-ip
 AR_REPO=ir
-NETWORK=default
-SUBNET=default
+# A dedicated network, not `default`: a custom-mode network starts with no allow rules at all.
+NETWORK=ir-net
+SUBNET=ir-subnet
+SUBNET_RANGE=10.10.0.0/24     # the VM and Cloud Run's Direct VPC egress addresses (needs >= /26)
 ROUTER=ir-router
 NAT=ir-nat
 DIAGNOSER_TAG=diagnoser
@@ -105,6 +115,12 @@ load_config() {
   printf '%s' "$ZONE" | grep -Eq "^$REGION-[a-z]$" || die "ZONE '$ZONE' isn't a zone in $REGION"
   printf '%s' "$REPO_REF" | grep -Eq '^[A-Za-z0-9._/-]+$' || die "REPO_REF '$REPO_REF' has odd characters"
   printf '%s' "$BUDGET_USD" | grep -Eq '^[0-9]+$' || die "BUDGET_USD must be a whole number"
+  # LLM_MODEL goes into a YAML env file, REPO_URL into --metadata (which splits on commas),
+  # VM_MACHINE_TYPE onto a command line: no quotes, commas, spaces or `$` in any of them.
+  printf '%s' "$LLM_MODEL" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:/-]*$' || die "LLM_MODEL '$LLM_MODEL' has odd characters"
+  printf '%s' "$REPO_URL" | grep -Eq '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~-]+)+$' \
+    || die "REPO_URL '$REPO_URL' should be a plain https:// git URL"
+  printf '%s' "$VM_MACHINE_TYPE" | grep -Eq '^[a-z0-9]+-[a-z0-9-]+$' || die "VM_MACHINE_TYPE '$VM_MACHINE_TYPE' isn't a machine type"
   DIAGNOSER_SA="diagnoser-sa@$PROJECT_ID.iam.gserviceaccount.com"
   EXECUTOR_SA="executor-sa@$PROJECT_ID.iam.gserviceaccount.com"
   BUILD_SA="ir-build-sa@$PROJECT_ID.iam.gserviceaccount.com"
@@ -163,10 +179,25 @@ step_apis() {
     logging.googleapis.com iap.googleapis.com
 }
 
+firewall_rule() {  # name, then the create flags
+  local name="$1"; shift
+  if ! exists "${G[@]}" compute firewall-rules describe "$name"; then
+    run "${G[@]}" compute firewall-rules create "$name" --network="$NETWORK" "$@"
+  fi
+}
+
 step_network() {
-  say "network: NAT for the VM, firewall, the executor's internal IP"
+  say "network: ir-net, NAT for the VM, firewall, the executor's internal IP"
+  # Custom mode: no auto subnets and, unlike `default`, no default-allow-internal/ssh/rdp/icmp
+  # rules. Ingress is then denied unless a rule below allows it (GCP's implied deny).
   if ! exists "${G[@]}" compute networks describe "$NETWORK"; then
-    run "${G[@]}" compute networks create "$NETWORK" --subnet-mode=auto
+    run "${G[@]}" compute networks create "$NETWORK" --subnet-mode=custom
+  fi
+  # Private Google Access: the VM (no external IP) reaches Secret Manager and other Google APIs
+  # without going through NAT.
+  if ! exists "${G[@]}" compute networks subnets describe "$SUBNET" --region="$REGION"; then
+    run "${G[@]}" compute networks subnets create "$SUBNET" --network="$NETWORK" --region="$REGION" \
+      --range="$SUBNET_RANGE" --enable-private-ip-google-access
   fi
   # The VM has no external IP; Cloud NAT gives it outbound access (apt, Docker Hub, GitHub, PyPI).
   if ! exists "${G[@]}" compute routers describe "$ROUTER" --region="$REGION"; then
@@ -176,18 +207,20 @@ step_network() {
     run "${G[@]}" compute routers nats create "$NAT" --router="$ROUTER" --region="$REGION" \
       --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
   fi
+  # Lower number = higher priority. The two allows (900) win over the deny (1000); the deny wins
+  # over any later allow at the default priority 1000 (deny beats allow at equal priority), so a
+  # rule someone adds by hand doesn't silently reopen the executor.
   # Only Cloud Run instances tagged `diagnoser` (Direct VPC egress) may reach the executor port.
-  if ! exists "${G[@]}" compute firewall-rules describe ir-diagnoser-to-executor; then
-    run "${G[@]}" compute firewall-rules create ir-diagnoser-to-executor --network="$NETWORK" \
-      --direction=INGRESS --action=ALLOW --rules="tcp:$EXECUTOR_PORT" \
-      --source-tags="$DIAGNOSER_TAG" --target-tags="$EXECUTOR_TAG"
-  fi
+  firewall_rule ir-diagnoser-to-executor --priority=900 \
+    --direction=INGRESS --action=ALLOW --rules="tcp:$EXECUTOR_PORT" \
+    --source-tags="$DIAGNOSER_TAG" --target-tags="$EXECUTOR_TAG"
   # SSH only through IAP (gcloud compute ssh --tunnel-through-iap): the VM has no public address.
-  if ! exists "${G[@]}" compute firewall-rules describe ir-iap-ssh; then
-    run "${G[@]}" compute firewall-rules create ir-iap-ssh --network="$NETWORK" \
-      --direction=INGRESS --action=ALLOW --rules=tcp:22 \
-      --source-ranges="$IAP_RANGE" --target-tags="$EXECUTOR_TAG"
-  fi
+  firewall_rule ir-iap-ssh --priority=900 \
+    --direction=INGRESS --action=ALLOW --rules=tcp:22 \
+    --source-ranges="$IAP_RANGE" --target-tags="$EXECUTOR_TAG"
+  firewall_rule ir-deny-executor --priority=1000 \
+    --direction=INGRESS --action=DENY --rules="tcp:$EXECUTOR_PORT,tcp:22" \
+    --source-ranges=0.0.0.0/0 --target-tags="$EXECUTOR_TAG"
   # A reserved internal IP: EXECUTOR_URL (and the ID-token audience) never change on a VM rebuild.
   if ! exists "${G[@]}" compute addresses describe "$VM_IP_NAME" --region="$REGION"; then
     run "${G[@]}" compute addresses create "$VM_IP_NAME" --region="$REGION" --subnet="$SUBNET"
@@ -432,17 +465,92 @@ step_smoke() {
   printf '%s' "$SMOKE_FAULT" | grep -Eq '^[a-z0-9-]+$' || die "SMOKE_FAULT '$SMOKE_FAULT' isn't a fault id"
   [ -d "$REPO/evals/faults/$SMOKE_FAULT" ] || die "no fault $SMOKE_FAULT in evals/faults/"
   note "watch Slack: approve the proposed fix when it appears"
-  # Runs ON the VM as `ir`: the fault scripts and the oracle need the target stack, and the VM
-  # holds INCIDENT_API_TOKEN and DIAGNOSER_URL in /etc/ir/smoke.env (startup.sh).
+  # Runs ON the VM as `ir`: the fault scripts and the oracle need the target stack. The VM holds
+  # INCIDENT_API_TOKEN and DIAGNOSER_URL in /etc/ir/smoke.env, readable by root only (startup.sh),
+  # so the executor (which runs as `ir`) can't read the token. Root reads the file into its
+  # environment, then `runuser` (no --login) starts the test as `ir` with that environment.
   run "${G[@]}" compute ssh "$VM" --zone="$ZONE" --tunnel-through-iap \
-    --command="sudo -u ir -H bash -c 'cd /opt/ir && set -a && . /etc/ir/smoke.env && set +a && /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.smoke_deployed $SMOKE_FAULT'"
+    --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.smoke_deployed $SMOKE_FAULT'"
 }
 
-usage() { grep -E '^#   (deploy/gcp/setup|DRY_RUN)' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
+# ---------------------------------------------------------------------------------------------
+# Stopping the spending. What bills while it exists (docs/walkthroughs/gcp-deploy.md "Cost"):
+# the always-on Cloud Run instance, the running VM (its disk too, even stopped), and Cloud NAT.
+
+step_pause() {
+  say "pause: diagnoser to zero instances, VM stopped (resume: setup.sh resume)"
+  # min 0: the instance shuts down once idle, so a Slack click or alert while paused cold-starts
+  # it. In-process memory and checkpoints (until Firestore) are lost when it does.
+  if exists "${G[@]}" run services describe "$SERVICE" --region="$REGION" || [ "$DRY_RUN" = "1" ]; then
+    run "${G[@]}" run services update "$SERVICE" --region="$REGION" --min-instances=0
+  fi
+  if exists "${G[@]}" compute instances describe "$VM" --zone="$ZONE" || [ "$DRY_RUN" = "1" ]; then
+    run "${G[@]}" compute instances stop "$VM" --zone="$ZONE"
+  fi
+  note "still billed while paused: the VM's boot disk, the NAT gateway, Artifact Registry storage"
+}
+
+step_resume() {
+  say "resume: VM started, diagnoser back to one always-on instance"
+  # A start re-runs the startup script: it pulls REPO_REF and restarts the stack and executor.
+  run "${G[@]}" compute instances start "$VM" --zone="$ZONE"
+  run "${G[@]}" run services update "$SERVICE" --region="$REGION" --min-instances=1
+  note "the executor is back in ~2 min: setup.sh status"
+}
+
+# Asks before deleting anything: type the project ID, or set CONFIRM_DOWN to it (no terminal).
+confirm_down() {
+  [ "$DRY_RUN" = "1" ] && return 0
+  local answer="${CONFIRM_DOWN:-}"
+  if [ -z "$answer" ]; then
+    [ -t 0 ] || die "down needs confirmation: run it in a terminal, or set CONFIRM_DOWN=$PROJECT_ID"
+    printf 'This deletes %s, %s, %s and %s in %s%s.\nType the project ID to go on: ' \
+      "$SERVICE" "$VM" "$NAT" "$ROUTER" "$PROJECT_ID" \
+      "$([ "$PURGE" = "1" ] && printf ', plus every ir-* secret and the %s registry' "$AR_REPO")" >&2
+    read -r answer
+  fi
+  [ "$answer" = "$PROJECT_ID" ] || die "not confirmed ('$answer' isn't $PROJECT_ID): nothing deleted"
+}
+
+delete_if() {  # describe args... -- delete args...
+  local describe=() a
+  while [ $# -gt 0 ]; do a="$1"; shift; [ "$a" = "--" ] && break; describe+=("$a"); done
+  if [ "$DRY_RUN" = "1" ] || exists "${G[@]}" "${describe[@]}"; then
+    run "${G[@]}" "$@"
+  else
+    note "not there: ${describe[*]}"
+  fi
+}
+
+step_down() {
+  say "down: delete what bills by the hour"
+  confirm_down
+  delete_if run services describe "$SERVICE" --region="$REGION" -- run services delete "$SERVICE" --region="$REGION"
+  delete_if compute instances describe "$VM" --zone="$ZONE" -- compute instances delete "$VM" --zone="$ZONE"
+  delete_if compute routers nats describe "$NAT" --router="$ROUTER" --region="$REGION" \
+    -- compute routers nats delete "$NAT" --router="$ROUTER" --region="$REGION"
+  delete_if compute routers describe "$ROUTER" --region="$REGION" -- compute routers delete "$ROUTER" --region="$REGION"
+  # Kept: ir-net, its subnet and firewall rules, the reserved internal IP (all free), Firestore,
+  # the service accounts, the budget. `setup.sh all` brings everything back with the same URLs.
+  if [ "$PURGE" = "1" ]; then
+    local s
+    for s in "$SECRET_OPENAI" "$SECRET_SLACK_BOT" "$SECRET_SLACK_SIGNING" "$SECRET_LANGSMITH" \
+      "$SECRET_APPROVAL_KEY" "$SECRET_INCIDENT_TOKEN"; do
+      delete_if secrets describe "$s" -- secrets delete "$s"
+    done
+    delete_if artifacts repositories describe "$AR_REPO" --location="$REGION" \
+      -- artifacts repositories delete "$AR_REPO" --location="$REGION"
+    note "PURGE: the two generated secrets are new on the next 'secrets' step (fine: both sides re-read them)"
+  else
+    note "kept: secrets and the image registry (PURGE=1 deletes them too)"
+  fi
+}
+
+usage() { grep -E '^#   (deploy/gcp/setup|DRY_RUN|  +#)' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 
 [ $# -gt 0 ] || usage
 for s in "$@"; do
-  case "$s" in check|infra|slack|secrets|vm|diagnoser|budget|status|smoke|all) ;; *) usage ;; esac
+  case "$s" in check|infra|slack|secrets|vm|diagnoser|budget|status|smoke|all|pause|resume|down) ;; *) usage ;; esac
 done
 load_config
 for s in "$@"; do
@@ -456,6 +564,9 @@ for s in "$@"; do
     budget) step_budget ;;
     status) step_status ;;
     smoke) step_smoke ;;
+    pause) step_pause ;;
+    resume) step_resume ;;
+    down) step_down ;;
     all) step_check; step_infra; step_secrets; step_vm; step_diagnoser; step_budget; step_status ;;
   esac
 done

@@ -74,12 +74,16 @@ umask 027
   echo "DIAGNOSE_SANDBOX=ir-sandbox"
 } >/etc/ir/executor.env
 {
-  # For the deployed smoke test (evals/smoke_deployed.py), run as `ir` on this VM.
+  # For the deployed smoke test (evals/smoke_deployed.py). Root only: the executor runs as `ir`
+  # and has no use for a token that raises incidents. `setup.sh smoke` reads it as root and hands
+  # it to the test process (runuser), not to the executor.
   echo "DIAGNOSER_URL=$DIAGNOSER_URL"
   echo "INCIDENT_API_TOKEN=$(secret "$INCIDENT_SECRET")"
 } >/etc/ir/smoke.env
-chown root:ir /etc/ir/executor.env /etc/ir/smoke.env
-chmod 0640 /etc/ir/executor.env /etc/ir/smoke.env
+chown root:ir /etc/ir/executor.env
+chmod 0640 /etc/ir/executor.env
+chown root:root /etc/ir/smoke.env
+chmod 0600 /etc/ir/smoke.env
 umask 022
 unset token
 

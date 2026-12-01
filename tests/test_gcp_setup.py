@@ -159,6 +159,44 @@ def test_only_the_diagnoser_tag_reaches_the_executor_port(dry_all):
     assert "--source-ranges=35.235.240.0/20" in ssh and "--rules=tcp:22" in ssh
 
 
+def _flag(cmd: str, name: str) -> str:
+    m = re.search(rf"--{name}=(\S+)", cmd)
+    assert m, (name, cmd)
+    return m.group(1)
+
+
+@bash
+def test_the_executor_ports_are_closed_to_every_other_source(dry_all):
+    """Sai's #41 review: on `default`, default-allow-internal opened :8080 and :22 to the VPC."""
+    _, cmds = dry_all
+    # A custom-mode network of its own: none of `default`'s allow-* rules exist on it.
+    net = _one(cmds, "compute networks create")
+    assert "networks create ir-net " in net + " " and "--subnet-mode=custom" in net
+    assert not any("networks create default" in c for c in cmds)
+    subnet = _one(cmds, "compute networks subnets create ir-subnet")
+    assert "--network=ir-net" in subnet and "--enable-private-ip-google-access" in subnet
+    # Every rule is on ir-net; the only allows are the two above; a deny covers both ports.
+    rules = [c for c in cmds if "firewall-rules create" in c]
+    assert {_flag(r, "network") for r in rules} == {"ir-net"}
+    allows = [r for r in rules if "--action=ALLOW" in r]
+    assert sorted(r.split("firewall-rules create ")[1].split()[0] for r in allows) == [
+        "ir-diagnoser-to-executor",
+        "ir-iap-ssh",
+    ]
+    deny = _one(cmds, "firewall-rules create ir-deny-executor")
+    assert "--action=DENY" in deny and "--direction=INGRESS" in deny
+    assert _flag(deny, "source-ranges") == "0.0.0.0/0" and _flag(deny, "target-tags") == "executor"
+    assert set(_flag(deny, "rules").split(",")) == {"tcp:8080", "tcp:22"}
+    # Lower number wins: both allows beat the deny; the deny beats a later default-priority allow.
+    assert all(int(_flag(a, "priority")) < int(_flag(deny, "priority")) for a in allows)
+    assert int(_flag(deny, "priority")) <= 1000
+    # The VM, its IP and Cloud Run's egress all sit on that subnet, not `default`.
+    for needle in ("compute instances create", "compute addresses create", "run deploy"):
+        assert _flag(_one(cmds, needle), "subnet") == "ir-subnet"
+    assert _flag(_one(cmds, "run deploy"), "network") == "ir-net"
+    assert "--network=default" not in " ".join(cmds) and "--subnet=default" not in " ".join(cmds)
+
+
 @bash
 def test_the_vm_has_no_external_ip_and_no_secret_in_its_metadata(dry_all):
     out, cmds = dry_all
@@ -193,7 +231,7 @@ def test_cloud_run_gets_what_the_code_depends_on(dry_all):
         # The graph runs after Slack's 3-second ack, in a background task.
         "--no-cpu-throttling",
         # Direct VPC egress, tagged for the firewall rule; public traffic goes straight out.
-        "--network=default",
+        "--network=ir-net",
         "--network-tags=diagnoser",
         "--vpc-egress=private-ranges-only",
         "--allow-unauthenticated",  # Slack must reach it; every route checks its own auth in code
@@ -253,8 +291,8 @@ def test_the_executor_on_the_vm_uses_id_tokens_not_the_dev_token():
     assert "EnvironmentFile=/etc/ir/executor.env" in UNIT
     for key in ("ALLOWED_DIAGNOSER_SA", "EXECUTOR_AUDIENCE", "DIAGNOSE_SANDBOX=ir-sandbox"):
         assert key in STARTUP_TEXT
-    # The VM's secret files are root-owned, group ir, 0640: never world-readable.
-    assert "chmod 0640 /etc/ir/executor.env /etc/ir/smoke.env" in STARTUP_TEXT
+    # The executor's file is root-owned, group ir, 0640 (smoke.env: root only, tested below).
+    assert "chmod 0640 /etc/ir/executor.env" in STARTUP_TEXT
 
 
 def test_the_audience_is_the_same_on_both_sides():
@@ -309,6 +347,16 @@ def test_the_slack_manifest_points_at_the_diagnosers_interaction_route(tmp_path)
         (["check"], {**CONFIG, "PROJECT_ID": ""}, None, "PROJECT_ID is empty"),
         (["check"], {**CONFIG, "PROJECT_ID": "Bad_Project"}, None, "isn't a project ID"),
         (["check"], {**CONFIG, "REPO_REF": "main;rm"}, None, "odd characters"),
+        (["check"], {**CONFIG, "LLM_MODEL": 'gpt-5"mini'}, None, "LLM_MODEL"),
+        (["check"], {**CONFIG, "LLM_MODEL": "gpt-5,ir-x=y"}, None, "LLM_MODEL"),
+        (
+            ["check"],
+            {**CONFIG, "REPO_URL": "https://x.io/a,ir-executor-url=evil"},
+            None,
+            "REPO_URL",
+        ),
+        (["check"], {**CONFIG, "REPO_URL": "git@github.com:a/b.git"}, None, "REPO_URL"),
+        (["check"], {**CONFIG, "VM_MACHINE_TYPE": "e2 --x"}, None, "VM_MACHINE_TYPE"),
         (["diagnoser"], {**CONFIG, "APPROVER_ALLOWLIST": "sai"}, None, "Slack member IDs"),
         (["diagnoser"], {**CONFIG, "SLACK_CHANNEL_ID": ""}, None, "SLACK_CHANNEL_ID is empty"),
         (["secrets"], None, {**PLANTED, "OPENAI_API_KEY": ""}, "OPENAI_API_KEY is empty"),
@@ -324,6 +372,11 @@ def test_the_slack_manifest_points_at_the_diagnosers_interaction_route(tmp_path)
         "no-project",
         "bad-project",
         "bad-ref",
+        "model-yaml",
+        "model-comma",
+        "repo-url-comma",
+        "repo-url-ssh",
+        "machine-type",
         "bad-approvers",
         "no-channel",
         "no-openai-key",
@@ -491,8 +544,23 @@ def test_the_smoke_step_runs_the_smoke_test_on_the_vm_as_ir(tmp_path):
     r = _setup(tmp_path, "smoke")
     assert r.returncode == 0, r.stderr
     ssh = _one(_commands(r.stderr), "compute ssh executor-vm")
-    assert "--tunnel-through-iap" in ssh and "sudo -u ir" in ssh
-    assert ". /etc/ir/smoke.env" in ssh and "evals.smoke_deployed db-stopped-01" in ssh
+    assert "--tunnel-through-iap" in ssh and "evals.smoke_deployed db-stopped-01" in ssh
+    # Root reads the root-only file, then hands its environment to the test as `ir` (runuser
+    # keeps the environment without --login); `ir` itself never opens the file.
+    root, as_ir = ssh.split("runuser", 1)
+    assert "sudo bash -c" in root and ". /etc/ir/smoke.env" in root
+    assert as_ir.startswith(" -u ir -- ") and "smoke.env" not in as_ir
+    assert "--login" not in as_ir and " -l " not in as_ir
+
+
+def test_the_smoke_env_is_root_only_and_the_executor_env_is_not():
+    """Sai's #41 review: the incident token was readable by `ir`, the executor's user."""
+    lines = [ln.strip() for ln in STARTUP_TEXT.splitlines() if not ln.strip().startswith("#")]
+    assert "chown root:root /etc/ir/smoke.env" in lines and "chmod 0600 /etc/ir/smoke.env" in lines
+    assert not any("smoke.env" in ln and ("root:ir" in ln or "0640" in ln) for ln in lines)
+    # The executor still reads its own file through the unit's EnvironmentFile (root:ir 0640).
+    assert "chown root:ir /etc/ir/executor.env" in lines
+    assert "EnvironmentFile=/etc/ir/executor.env" in UNIT and "smoke.env" not in UNIT
 
 
 @bash
@@ -505,3 +573,74 @@ def test_the_smoke_step_refuses_a_bad_fault(tmp_path, fault, why):
     r = _setup(tmp_path, "smoke", extra_env={"SMOKE_FAULT": fault})
     assert r.returncode != 0 and why in r.stderr, r.stderr
     assert "compute ssh" not in r.stderr
+
+
+# -- stopping the spending (Sai's #41 review) ------------------------------------------------------
+
+
+@bash
+def test_pause_scales_the_diagnoser_to_zero_and_stops_the_vm(tmp_path):
+    r = _setup(tmp_path, "pause")
+    assert r.returncode == 0 and "CALLED" not in r.stderr, r.stderr
+    cmds = _commands(r.stderr)
+    assert "--min-instances=0" in _one(cmds, "run services update diagnoser")
+    assert "--zone=us-west2-a" in _one(cmds, "compute instances stop executor-vm")
+    assert not any(" delete " in f" {c} " for c in cmds)
+
+
+@bash
+def test_resume_starts_the_vm_before_the_diagnoser_needs_it(tmp_path):
+    r = _setup(tmp_path, "resume")
+    assert r.returncode == 0, r.stderr
+    cmds = _commands(r.stderr)
+    start = cmds.index(_one(cmds, "compute instances start executor-vm"))
+    up = cmds.index(_one(cmds, "run services update diagnoser"))
+    assert start < up and "--min-instances=1" in cmds[up]
+
+
+@bash
+def test_down_deletes_what_bills_and_keeps_secrets_and_registry(tmp_path):
+    r = _setup(tmp_path, "down")
+    assert r.returncode == 0, r.stderr
+    deletes = [c for c in _commands(r.stderr) if " delete " in f" {c} "]
+    assert [
+        d.split(" delete ")[0].split()[-1] + " " + d.split(" delete ")[1].split()[0]
+        for d in deletes
+    ] == [
+        "services diagnoser",
+        "instances executor-vm",
+        "nats ir-nat",
+        "routers ir-router",
+    ]
+    assert "PURGE=1" in r.stderr
+
+
+@bash
+def test_purge_also_deletes_the_secrets_and_the_registry(tmp_path):
+    r = _setup(tmp_path, "down", extra_env={"PURGE": "1"})
+    assert r.returncode == 0, r.stderr
+    cmds = _commands(r.stderr)
+    for name in ("ir-openai-api-key", "ir-approval-signing-key", "ir-incident-api-token"):
+        _one(cmds, f"secrets delete {name}")
+    _one(cmds, "artifacts repositories delete ir")
+    assert not any("firestore" in c and "delete" in c for c in cmds)
+
+
+@bash
+@pytest.mark.parametrize(
+    ("confirm", "why"),
+    [("", "down needs confirmation"), ("some-other-project", "not confirmed")],
+    ids=["no-terminal", "wrong-project"],
+)
+def test_down_deletes_nothing_without_the_project_id(tmp_path, confirm, why):
+    # A real (not dry) run with the fake gcloud: confirmation is checked before any call.
+    r = _setup(tmp_path, "down", extra_env={"DRY_RUN": "0", "CONFIRM_DOWN": confirm})
+    assert r.returncode != 0 and why in r.stderr, r.stderr
+    assert "CALLED" not in r.stderr and "delete" not in "".join(_commands(r.stderr))
+
+
+@bash
+def test_all_never_pauses_or_deletes(dry_all):
+    _, cmds = dry_all
+    assert not any(" delete " in f" {c} " or "instances stop" in c for c in cmds)
+    assert not any("--min-instances=0" in c for c in cmds)

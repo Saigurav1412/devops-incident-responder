@@ -1,6 +1,6 @@
 # The executor on the VM (installed by deploy/vm/startup.sh).
-# Listens on 0.0.0.0:8080 for the diagnoser on Cloud Run: the firewall lets only the `diagnoser`
-# tag in, and the executor checks each request's Google ID token (audience EXECUTOR_AUDIENCE,
+# Listens on 0.0.0.0:8080 for the diagnoser on Cloud Run: on its own network `ir-net`, the
+# firewall lets only the `diagnoser` tag in (and denies everything else), and the executor checks each request's Google ID token (audience EXECUTOR_AUDIENCE,
 # email ALLOWED_DIAGNOSER_SA). No EXECUTOR_DEV_TOKEN here: that mode is localhost-only.
 # Its startup check refuses to start if the sandbox can't reach Docker through the proxy.
 [Unit]
