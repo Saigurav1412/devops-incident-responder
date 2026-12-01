@@ -106,10 +106,14 @@ class Settings(BaseSettings):
     # sqlite file for the remediation idempotency store. Must survive executor restarts.
     executor_state_path: str = "var/executor-state.sqlite3"
     # DOCKER_HOST for DIAGNOSTICS only: the filtering socket proxy (`python -m
-    # executor.socket_proxy`, INTERFACES §2.4), e.g. unix:///run/ir/docker-ro.sock. Remediation
+    # executor.socket_proxy`, INTERFACES §2.4), e.g. unix:///tmp/ir-proxy/docker.sock. Remediation
     # keeps the executor's own DOCKER_HOST (it must restart containers). Empty = diagnostics use
     # the real socket too, and the executor logs a warning at startup (dev only).
     diagnose_docker_host: str = Field(default="", pattern=r"^(unix:///[A-Za-z0-9._/-]+)?$")
+    # Container name of the diagnostics sandbox (deploy/sandbox/, e.g. ir-sandbox): validated
+    # diagnostics run inside it via `docker exec`, with only the proxy socket and target/runtime
+    # (read-only) mounted. Empty = diagnostics run as executor subprocesses (dev only, logged).
+    diagnose_sandbox: str = Field(default="", pattern=r"^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,62})?$")
 
     # --- tracing ---
     langsmith_api_key: SecretStr | None = None

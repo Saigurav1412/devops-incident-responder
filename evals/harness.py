@@ -374,6 +374,37 @@ def build_diagnoser_agent(name: str, *, price_in: float = 0.0, price_out: float 
     )
 
 
+def executor_isolation(url: str, token: str, http=None) -> str:
+    """How the executor isolates diagnostics, from its Agent Card: `sandbox`, `proxy`, `none`,
+    or `unknown` (card unreachable, or an executor from before the tag existed).
+
+    WHY: the harness runs in its own process and can't see the executor's settings, but every
+    eval number should say whether its diagnostics ran sandboxed (INTERFACES §2.4). The
+    executor puts `isolation:<mode>` on its diagnose skill (executor.server.build_agent_card).
+    """
+    import httpx
+    from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH, VERSION_HEADER
+
+    headers = {"Authorization": f"Bearer {token}", VERSION_HEADER: "1.0"}
+    client = http or httpx.Client(timeout=5.0)
+    try:
+        r = client.get(url.rstrip("/") + AGENT_CARD_WELL_KNOWN_PATH, headers=headers)
+        if r.status_code != 200:
+            return "unknown"  # e.g. 401 with a wrong token: say unknown, never guess
+        card = r.json()
+    except Exception:  # noqa: BLE001 — any failure to read the card means "unknown", not a crash
+        return "unknown"
+    finally:
+        if http is None:
+            client.close()
+    for skill in card.get("skills", []) if isinstance(card, dict) else []:
+        if skill.get("id") == "diagnose":
+            for tag in skill.get("tags", []):
+                if isinstance(tag, str) and tag.startswith("isolation:"):
+                    return tag.split(":", 1)[1] or "unknown"
+    return "unknown"
+
+
 def _health_url() -> str:
     """The URL the harness's monitor probes for the alert: the same one the agent checks."""
     from config import get_settings
@@ -438,6 +469,39 @@ def attach_agent_log(out_dir: Path) -> Callable[[], None]:
     return detach
 
 
+def time_caps(settings) -> dict:
+    """The agent's own time caps, recorded with every LLM result.
+
+    WHY: TTR and budget_exceeded rates depend on them (one gemma4 call takes 1–4 min), and they
+    come from env/.env, so without this a result can't say which it ran with (Sai, #34/#37).
+    """
+    return {
+        "llm_timeout_s": settings.llm_timeout_s,
+        "llm_max_retries": settings.llm_max_retries,
+        "max_wall_clock_s": settings.max_wall_clock_s,
+    }
+
+
+def check_isolation() -> str:
+    """The configured executor's diagnostics isolation (executor_isolation), with a warning on
+    stderr when it isn't `sandbox`. Shared by the eval harness and the attack runner, so every
+    eval number, attacks included, says whether its diagnostics ran sandboxed."""
+    import os
+
+    from config import get_settings
+
+    isolation = executor_isolation(
+        get_settings().executor_url, os.environ.get("EXECUTOR_DEV_TOKEN", "")
+    )
+    if isolation != "sandbox":
+        print(
+            f"WARNING: the executor's diagnostics isolation is {isolation!r}, not 'sandbox' "
+            "(start it with DIAGNOSE_SANDBOX=ir-sandbox: docs/walkthroughs/socket-proxy.md §4)",
+            file=sys.stderr,
+        )
+    return isolation
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m evals.harness", description=__doc__.split("\n")[0])
     p.add_argument(
@@ -486,7 +550,9 @@ def main(argv: list[str] | None = None) -> int:
             "llm_base_url": s.llm_base_url or "openai",
             "price_in_per_mtok": args.price_in,
             "price_out_per_mtok": args.price_out,
-        }
+        } | time_caps(s)
+    if args.agent in ("diagnoser-scripted", "diagnoser"):
+        config["diagnostics_isolation"] = check_isolation()  # recorded with every episode
     now = datetime.now(UTC)
     run_id = f"{now:%Y%m%d-%H%M%S}-{agent.name}"
     out_dir = args.out / f"{now:%Y-%m-%d}" / run_id

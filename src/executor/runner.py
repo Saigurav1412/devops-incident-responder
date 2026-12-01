@@ -49,6 +49,18 @@ SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 # read-only socket proxy (INTERFACES §2.4 sandbox), HOME so the docker CLI finds its config.
 PASSTHROUGH_ENV = ("HOME", "DOCKER_HOST", "DOCKER_CONFIG")
 
+# The sandbox container (deploy/sandbox/): where diagnostics run when Settings.diagnose_sandbox is
+# set. Its working directory has target/runtime/ mounted read-only at runtime/, so `cat
+# runtime/nginx.conf` means the same file inside and outside.
+SANDBOX_WORKDIR = "/target"
+# Seconds the in-container `timeout` waits beyond the executor's own timeout. The executor kills
+# the `docker exec` client at timeout_s (the result is FAILED "timeout", as without a sandbox);
+# killing the client doesn't stop the process inside the container, so `timeout -s KILL` does,
+# just after.
+SANDBOX_KILL_GRACE_S = 2
+# Startup check (check_sandbox): long enough for a cold `docker exec` on Docker Desktop.
+SANDBOX_CHECK_TIMEOUT_S = 15
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TARGET_DIR = REPO_ROOT / "target"
 
@@ -102,6 +114,7 @@ class CommandRunner:
         max_output_bytes: int = 16_384,
         env: Mapping[str, str] | None = None,
         diagnose_docker_host: str = "",
+        sandbox: str = "",
         search_path: str = SAFE_PATH,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -123,6 +136,70 @@ class CommandRunner:
         self.diagnose_env = (
             {**self.env, "DOCKER_HOST": diagnose_docker_host} if diagnose_docker_host else self.env
         )
+        # Container name of the diagnostics sandbox (Settings.diagnose_sandbox), or "" for none.
+        # With a sandbox, a validated argv runs INSIDE it (sandbox_argv); the `docker exec` that
+        # gets it there uses the executor's own env, because the sandbox's own DOCKER_HOST
+        # already points at the socket proxy.
+        self.sandbox = sandbox
+
+    @property
+    def isolation(self) -> str:
+        """How diagnostics are isolated: `sandbox` (in the sandbox container, behind the socket
+        proxy), `proxy` (executor subprocesses, Docker through the proxy) or `none` (executor
+        subprocesses, real socket; dev only). Advertised on the Agent Card's diagnose skill as
+        the tag `isolation:<mode>`, so every eval result can record which one it ran with."""
+        if self.sandbox:
+            return "sandbox"
+        return "proxy" if self.diagnose_env is not self.env else "none"
+
+    def sandbox_argv(self, argv: list[str], timeout_s: int) -> list[str]:
+        """The host argv that runs an already-validated `argv` inside the sandbox container.
+
+        `docker exec` without -i/-t/-u/-e (no stdin, the container's own user and environment),
+        working dir SANDBOX_WORKDIR, and `timeout -s KILL` so a timed-out command also dies
+        inside. The agent's argv is passed as separate arguments, never through a shell.
+        """
+        return [
+            "docker",
+            "exec",
+            "--workdir",
+            SANDBOX_WORKDIR,
+            self.sandbox,
+            "timeout",
+            "-s",
+            "KILL",
+            str(timeout_s + SANDBOX_KILL_GRACE_S),
+            *argv,
+        ]
+
+    async def check_sandbox(self, timeout_s: int = SANDBOX_CHECK_TIMEOUT_S) -> tuple[bool, str]:
+        """Can a diagnostic inside the sandbox reach the Docker daemon through the proxy?
+
+        Runs `docker version` the same way every sandboxed diagnostic runs (sandbox_argv: in the
+        container, whose only Docker access is the proxy). Returns (ok, detail): the daemon's
+        version, or why it failed. The executor calls this once at startup and refuses to start
+        on failure (executor/__main__.py).
+
+        WHY: a sandbox that can't reach the proxy still fails closed, but every Docker diagnostic
+        then fails and the Agent Card would still say `isolation:sandbox`, so an eval would score
+        "the agent couldn't see a container" as agent failures (Sai's #31 review, macOS).
+        """
+        if not self.sandbox:
+            return False, "no sandbox configured"
+        argv = ["docker", "version", "--format", "{{.Server.Version}}"]
+        out = await self.run_argv(
+            self.sandbox_argv(argv, timeout_s),
+            timeout_s,
+            ctx={"check": "sandbox", "sandbox": self.sandbox},
+        )
+        result = out.result
+        if out.state == "completed" and isinstance(result, CommandResult):
+            version = result.stdout.strip()
+            if result.exit_code == 0 and version:
+                return True, f"docker {version} via the proxy"
+            return False, (result.stderr.strip() or result.stdout.strip() or "no output")[-500:]
+        reason = getattr(result, "reason", out.state)
+        return False, str(reason)[-500:]
 
     async def diagnose(self, request: DiagnoseRequest) -> RunOutcome:
         argv = list(request.command)
@@ -138,6 +215,14 @@ class CommandRunner:
                 decision.rule_id,
             )
 
+        if self.sandbox:
+            # Validated above; it runs in the sandbox, whose only Docker access is the proxy.
+            return await self.run_argv(
+                self.sandbox_argv(argv, request.timeout_s),
+                request.timeout_s,
+                ctx={**ctx, "sandbox": self.sandbox},
+                rule_id=decision.rule_id,
+            )
         return await self.run_argv(
             argv, request.timeout_s, ctx=ctx, rule_id=decision.rule_id, env=self.diagnose_env
         )

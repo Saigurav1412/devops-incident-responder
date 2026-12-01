@@ -509,3 +509,12 @@ def test_agent_info_lines_go_to_agent_jsonl_not_the_console(tmp_path, capsys):
     ]
     assert "memory recalled" not in out  # the console is as before ...
     assert "assessment changes ignored" in out and "episode finished" in out  # ... warnings too
+
+
+def test_llm_results_record_the_agents_time_caps():
+    # TTR and budget_exceeded depend on them, and they come from env/.env (Sai, #34/#37).
+    from config import Settings
+    from evals.harness import time_caps
+
+    s = Settings(llm_timeout_s=240, llm_max_retries=0, max_wall_clock_s=1500)
+    assert time_caps(s) == {"llm_timeout_s": 240.0, "llm_max_retries": 0, "max_wall_clock_s": 1500}

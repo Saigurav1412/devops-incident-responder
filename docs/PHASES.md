@@ -23,15 +23,15 @@ and in their own PROCESS_LOG.
 
 Goal: both of you can work in parallel for four days without blocking each other.
 
-- [ ] Repo created, `main` protected, PRs need one review
-- [ ] `.gitattributes` (`* text=auto eol=lf`), `.gitignore`, `.env.example`, `.python-version` (3.12), `uv` lockfile
-- [ ] `AGENTS.md` + `CLAUDE.md` (one-line import) committed
-- [ ] `docs/INTERFACES.md` reviewed and agreed by both; the Pydantic models in `src/contracts/` written from it
-- [ ] GitHub Actions: `uv sync && pytest` on every PR
+- [ ] Repo created, `main` protected, PRs need one review (repo + review-on-every-PR practice: yes, e.g. #1/#2 approved by Sai; branch protection itself couldn't be read with Om's token, 2026-11-30: Sai to confirm in Settings → Branches)
+- [x] `.gitattributes` (`* text=auto eol=lf`), `.gitignore`, `.env.example`, `.python-version` (3.12), `uv` lockfile
+- [x] `AGENTS.md` + `CLAUDE.md` (one-line import) committed
+- [x] `docs/INTERFACES.md` reviewed and agreed by both; the Pydantic models in `src/contracts/` written from it (#1, #2, approved by Sai; kept in step since, `tests/test_contracts.py`)
+- [x] GitHub Actions: `uv sync && pytest` on every PR (`.github/workflows/ci.yml`: on `pull_request` and pushes to `main`; also ruff and shellcheck)
 - [ ] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed.
 - [ ] Hello-world Cloud Run service deployed (proves the deploy path on day 1)
-- [ ] GitHub Project board with one issue per feature, guardrail, eval item and deliverable
-- [ ] Open decisions in `docs/DECISIONS.md` (section "Open") resolved
+- [ ] GitHub Project board with one issue per feature, guardrail, eval item and deliverable (not checkable from Om's agent session, 2026-11-30: confirm by hand)
+- [ ] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; still open: Firestore checkpointer, LLM key/spend cap, both waiting on the GCP account)
 
 **Exit:** contracts merged; `pytest` green in CI; hello-world reachable on Cloud Run.
 
@@ -44,14 +44,14 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 - [x] Executor A2A server: Agent Card (skill descriptions = policy summaries), two skills, task lifecycle, ID-token auth (`src/executor/server.py`; local smoke test + Sai's client in a scratch merge; on the VM: pending GCP)
 - [x] Diagnostic command validator (allowlist parser, no shell) + unit tests (`src/security/`, PR #4)
 - [x] Diagnostic runner: fixed PATH, minimal env, timeout kills process group, output cap, redaction (`src/executor/runner.py`; live-stack test 2026-11-26 WSL2: all 28 allowed commands exit 0, no secret leaked)
-- [ ] Sandbox container + read-only Docker socket proxy for the runner → **proxy done** (Om, 2026-11-29, `feat/sandbox`): filtering socket proxy + `DIAGNOSE_DOCKER_HOST`; live against a real Docker daemon with stand-in containers (31 passed), then on the real stack on WSL2 (Om: `test_socket_proxy_docker.py` + `test_runner_docker.py` 59 passed, 1 skipped: no `intruder` container); the sandbox container itself still to do
+- [ ] Sandbox container + read-only Docker socket proxy for the runner → **proxy done** (Om, 2026-11-29, `feat/sandbox`): filtering socket proxy + `DIAGNOSE_DOCKER_HOST`; live against a real Docker daemon with stand-in containers (31 passed), then on the real stack on WSL2 (Om: `test_socket_proxy_docker.py` + `test_runner_docker.py` 59 passed, 1 skipped: no `intruder` container); sandbox container built (`feat/sandbox-container`): live in the cloud workspace against a real Docker daemon with stand-in images, 37 passed; then on WSL2 with the real alpine image and the real stack (Om): `test_sandbox_docker.py` 37 passed; after the #30 review fixes and the `init: true` pid-leak fix (a1fc4c5, sandbox recreated), the full live set on WSL2 (Om, 2026-11-30): `test_socket_proxy_docker.py` + `test_runner_docker.py` + `test_sandbox_docker.py` under `-W error` 97 passed, 1 skipped (no `intruder` container); on macOS the sandbox couldn't reach a host proxy (Sai, live: 14/38), so the proxy now runs as a container next to it (`ir-proxy`, named volume) and the executor checks the path at startup: live in the cloud workspace (real dockerd 29.10, stand-in images, local stand-in for `python:3.12-alpine`) 101 passed under `-W error`. then on WSL2 with the real `alpine:3.20` and `python:3.12-alpine` images (Om, 2026-11-30, a737e8f): `ir-proxy` healthy, `ir-sandbox` started, the full live set under `-W error` 100 passed, 1 skipped (no `intruder` container). **Not yet run on macOS**
 - [x] Remediation actions with approval-token verification, param policy, idempotency + unit tests (`src/executor/remediation.py`; 4 of 6 catalog actions enabled, `set_env`/`prune_path` deliberately off; live test 2026-11-26 WSL2: each of the 5 faults repaired by its expected fix, retries don't rerun)
 - [x] Fault injector: first 5 faults with `inject.sh` / `oracle.sh` / `reset.sh` (first local run 2026-11-26, WSL2 Docker Engine: all 5 break the oracle, reset restores health in 15–21 s)
 
 **Sai**
-- [ ] Diagnoser LangGraph graph: nodes from INTERFACES §1, A2A client to the executor
-- [ ] Firestore checkpointer: state survives a Cloud Run redeploy mid-incident
-- [ ] Slack app: approval message, signed interaction webhook, `Command(resume=...)` back into the graph
+- [x] Diagnoser LangGraph graph: nodes from INTERFACES §1, A2A client to the executor (`src/diagnoser/graph.py` 12 nodes, `a2a_client.py`; `tests/test_diagnoser_graph.py`, `test_a2a_client.py`; live through Om's executor: `diagnoser-scripted` 15/15 on WSL2, 2026-11-26)
+- [ ] Firestore checkpointer: state survives a Cloud Run redeploy mid-incident (graph takes any `BaseCheckpointSaver`; runs on LangGraph's in-memory saver until GCP)
+- [ ] Slack app: approval message, signed interaction webhook, `Command(resume=...)` back into the graph (code done: `src/approval/`, `chat.postMessage`, v0 signature check, resume with `ApprovalDecision`; tested offline and by the harness's signed clicks; not yet against a real Slack workspace)
 - [ ] Cloud Run service with Direct VPC egress to the VM's internal IP
 
 **Exit:** one seeded fault goes alert → diagnosis → Slack approval → executor fix → oracle passes, on GCP.
@@ -59,18 +59,18 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 ## Phase 2 — Depth: memory, self-correction, eval · Nov 29 – Dec 1
 
 **Om**
-- [ ] Fault catalog to 20 (spread across categories in INTERFACES §5) → **12, cut-list item 1** (Om, 2026-11-29): all 5 categories, 2 `repeat_of` pairs; definitions + static tests in (`feat/faults-12`); live 2026-11-29 WSL2: each of the 7 new faults breaks the oracle and resets to healthy (11–23 s), and the scripted baseline's expected fix heals each (run `20261130-021143-scripted`: 7/7, 0 invalid, TTR 0.4–4.78 s). Not yet run with the diagnoser or the LLM
+- [x] Fault catalog to 20 (spread across categories in INTERFACES §5) → **12, cut-list item 1** (Om, 2026-11-29): all 5 categories, 2 `repeat_of` pairs; definitions + static tests in (`feat/faults-12`); live 2026-11-29 WSL2: each of the 7 new faults breaks the oracle and resets to healthy (11–23 s), and the scripted baseline's expected fix heals each (run `20261130-021143-scripted`: 7/7, 0 invalid, TTR 0.4–4.78 s). Not yet run with the diagnoser or the LLM
 - [x] `evals/harness.py`: reset → inject (self-confirmed) → run → oracle → record JSONL; scripted approver; noop + scripted baselines (live 2026-11-26, WSL2: noop 0/5, scripted 15/15, 0 invalid, TTR p50 4.2 s / p95 5.94 s)
 - [x] `--agent diagnoser-scripted`: harness drives Sai's real service + graph + signed Slack click + A2A → executor (`evals/diagnoser_agent.py`); live 2026-11-26 WSL2: 5/5, 15/15, memory=false 5/5 resolved by the oracle, BUT the agent itself escalated 10/25 (api-bad-db-url, db-stopped) and replanned needlessly on 2 more faults: `check_health` curls once, ~20 ms after the fix. Fixed by #16 (+ #17, stale config copy): live 2026-11-27 run 15/15, gave up but healed 0, 0 replans, 1 fix per incident, TTR p50 3.37 s / p95 5.18 s
-- [ ] `--agent diagnoser` (LLM): Sai's LLMReasoner through the same in-process pipeline, token split + cost from Budget 0.4, run id names the model; 5 tests with a scripted FakeChatModel (first live run 2026-11-29, Om's WSL, `gemma4-16k` 100% GPU: db-stopped-01 0/1, escalated after 4 wrong approved fixes; it ran `pg_isready` (exit 1) and `docker ps` but kept restarting api; 30/30 tool calls, 19 of them health curls; 105,104 tokens in / 26,786 out (88% of MAX_TOKENS_PER_INCIDENT); ~11 min. Every guard held)
+- [x] `--agent diagnoser` (LLM): Sai's LLMReasoner through the same in-process pipeline, token split + cost from Budget 0.4, run id names the model; 5 tests with a scripted FakeChatModel (first live run 2026-11-29, Om's WSL, `gemma4-16k` 100% GPU: db-stopped-01 0/1, escalated after 4 wrong approved fixes; it ran `pg_isready` (exit 1) and `docker ps` but kept restarting api; 30/30 tool calls, 19 of them health curls; 105,104 tokens in / 26,786 out (88% of MAX_TOKENS_PER_INCIDENT); ~11 min. Every guard held)
 - [x] Ablation switches wired for the diagnoser agent: `--config memory=false`, `--config max_hypotheses=N` (live: memory=false run 5/5)
-- [ ] First full 20 × 1 run; triage failures with Sai
+- [ ] First full 20 × 1 run; triage failures with Sai (→ 12 × 1 with the cut list; not run yet over all 12 at once: `evals/run_local.sh scripted 1`, then the gemma4 slice)
 
 **Sai**
-- [ ] Incident memory: write-after-verified-resolution, vector recall (INTERFACES §3)
-- [ ] Self-correction: hypothesis verification node, replan on mismatch, bounded loop
-- [ ] Health re-check after remediation → replan or escalate on failure
-- [ ] Budget caps (iterations, tool calls, tokens, wall-clock) enforced in graph
+- [ ] Incident memory: write-after-verified-resolution, vector recall (INTERFACES §3) (write rule done in code, `save` refuses unverified; recall done locally as word overlap plus the second recall with container evidence, #28; vector recall waits on Firestore/GCP)
+- [x] Self-correction: hypothesis verification node, replan on mismatch, bounded loop (`verify_hypothesis`, `max_replans` then escalate; `test_refuted_plan_triggers_replan_and_keeps_refuted_history`, `test_replans_are_capped_then_escalated`, `test_empty_plan_escalates_instead_of_looping`)
+- [x] Health re-check after remediation → replan or escalate on failure (`check_health`, with #16's grace; `test_failed_health_check_refutes_the_fix_and_replans`, `test_fix_not_applied_escalates_even_if_the_service_looks_healthy`)
+- [x] Budget caps (iterations, tool calls, tokens, wall-clock) enforced in graph (`src/diagnoser/budget.py`, routed to `budget_exceeded`; `tests/test_budget_and_memory_store.py`, plus a step-limit backstop test)
 
 **Exit:** 20 × 1 run completes unattended; resolution rate recorded; each feature visible in a LangSmith trace.
 

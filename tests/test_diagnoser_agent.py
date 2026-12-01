@@ -507,3 +507,37 @@ def test_a_timed_out_llm_episode_records_what_the_graph_had_spent(target, tmp_pa
     assert rec.tool_calls == 1  # the docker ps -a that ran before the hang
     assert (rec.tokens_in, rec.tokens_out) == (400, 100)  # plan + next_command, not zeros
     assert rig.agent._inflight is None  # read once, not left behind for the next episode
+
+
+def test_a_timeout_during_an_approval_wait_records_the_wait(target, monkeypatch):  # noqa: F811
+    # Om's #33 note: if the episode timed out while the harness was waiting on an approval, the
+    # wait in progress was dropped (partial_report used only finished waits). Here no one ever
+    # clicks (the harness finds no button, like a human who doesn't answer), so the whole time
+    # after the proposal is an approval wait, and the timeout record must say so.
+    import time
+
+    import evals.diagnoser_agent as da
+    from evals.harness import Timing, run_episode
+    from test_harness import FakeOps
+
+    monkeypatch.setattr(da, "approve_button_values", lambda message: [])
+    rig = Rig(target)
+    started = time.monotonic()
+    result = asyncio.run(
+        run_episode(
+            FAULTS["db-stopped-01"],
+            rig.agent,
+            FakeOps(),
+            run_id="r",
+            repeat=1,
+            config={},
+            timing=Timing(poll_s=0.0, inject_check_s=0.0, settle_s=0.0, timeout_s=1.5),
+        )
+    )
+    elapsed = time.monotonic() - started
+    rec = result.record
+    assert rec.outcome == "timeout" and rec.tool_calls >= 1  # it diagnosed, then proposed
+    # The scripted reasoner reaches the proposal within a fraction of the 1.5 s; the rest is
+    # the wait. Bounded by the episode itself, so it can't count time that wasn't spent.
+    assert 0.5 < rec.approval_wait_s <= elapsed, (rec.approval_wait_s, elapsed)
+    assert rig.agent._waiting_since is None  # cleared, not carried into the next episode

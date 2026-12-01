@@ -1,0 +1,7 @@
+# Context is the repo root: send only what proxy.Dockerfile copies (never .env, .venv, state/).
+*
+!src/contracts/
+!src/obs/
+!src/security/
+!src/executor/
+**/__pycache__

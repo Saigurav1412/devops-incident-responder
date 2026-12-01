@@ -40,7 +40,7 @@ src/
   config/       typed env config, `from config import get_settings` (both)
 target/         docker-compose stack the agent repairs (Om)
 evals/          faults/, harness.py, adversarial/, results/<date>/ (Om)
-deploy/         cloudrun/ (Sai), vm/ (Om), ollama/ (local dev model, both)
+deploy/         cloudrun/ (Sai), vm/ and sandbox/ (Om; sandbox/ = the diagnostics container), ollama/ (local dev model, both)
 tests/
 docs/           INTERFACES, PHASES, DECISIONS, HANDOFF
 handoffs/       one file per session: YYYY-MM-DD-HHMM-<name>.md (never edited after commit)
@@ -69,9 +69,12 @@ uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs 3 
 uv run python -m evals.harness --agent diagnoser --faults all --runs 3 --timeout-s 1800 \
     --price-in <USD/1M in> --price-out <USD/1M out>                              # LLM from .env (LLM_MODEL, LLM_BASE_URL)
 uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800  # prompt-injection attacks (evals/adversarial/README.md)
-# diagnostics socket proxy (docs/walkthroughs/socket-proxy.md); then DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-docker-ro.sock
-uv run python -m executor.socket_proxy --listen /tmp/ir-docker-ro.sock
-RUN_DOCKER_TESTS=1 uv run pytest tests/test_socket_proxy_docker.py tests/test_runner_docker.py   # needs ./target/up.sh
+evals/run_local.sh scripted 3 | slice 1 | attacks   # the agreed eval runs, sandboxed, one command each (evals/README.md)
+# diagnostics sandbox + its socket proxy, both containers (docs/walkthroughs/socket-proxy.md §4); then DIAGNOSE_SANDBOX=ir-sandbox
+SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
+# proxy-only mode on a Linux host (same walkthrough §1); then DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-proxy/docker.sock
+mkdir -p /tmp/ir-proxy && uv run python -m executor.socket_proxy --listen /tmp/ir-proxy/docker.sock
+RUN_DOCKER_TESTS=1 uv run pytest tests/test_socket_proxy_docker.py tests/test_runner_docker.py tests/test_sandbox_docker.py   # needs ./target/up.sh
 ```
 
 Imports: each folder under `src/` is a top-level package, so code imports `from contracts import ...`,

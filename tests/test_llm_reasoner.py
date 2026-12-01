@@ -585,12 +585,29 @@ def test_the_prompt_explains_every_notation_the_policy_summary_uses():
     # line `nginx -t|-T`, and lost a step to the argv.charset rejection. The common prompt now
     # explains the notation; this ties it to the executor's real summary, so a new symbol there
     # fails here until the prompt explains it too.
+    import re
+
     from security import CommandValidator
+    from security.allowlist import _ARG_CHARSET
 
     summary = CommandValidator().summary()
     common = prompts.load("diagnoser_common", "v2").text
-    used = [sym for sym in ("|", "[", "]", "...", "<=") if sym in summary]
-    assert used, "the summary uses no notation? then this test is stale"
     (never,) = [line for line in common.splitlines() if line.startswith("Never put ")]
-    for sym in used:
-        assert f"`{sym}`" in never, f"the prompt doesn't tell the model never to type {sym!r}"
+    told = "".join(re.findall(r"`([^`]+)`", never))  # every character the Never line names
+    # Om's #32 note: a fixed list of symbols would let a new one ({a,b}, >=) through. So take
+    # EVERY punctuation character the real summary uses, drop the ones an argv element may
+    # contain (the executor's own charset) and the summary's prose punctuation, and require
+    # the rest in the Never line. "->" (service mapping) and "e.g." are prose, removed first.
+    PROSE = set("(),;·")
+    text = summary.replace("->", " ")
+    notation = {
+        c
+        for c in text
+        if not c.isalnum() and not c.isspace() and not _ARG_CHARSET.match(c) and c not in PROSE
+    }
+    assert notation >= {"|", "[", "]", "<"}, notation  # what the summary uses today
+    missing = sorted(c for c in notation if c not in told)
+    assert not missing, f"the prompt doesn't tell the model never to type {missing}"
+    # "x..." repeats are made of dots, which argv allows, so that one is checked by name.
+    if "..." in summary:
+        assert "`...`" in never
