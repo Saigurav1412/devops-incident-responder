@@ -55,7 +55,7 @@ class FakeProcessRunner(CommandRunner):
         self.health = list(health)
         self.argvs: list[list[str]] = []
 
-    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None):
+    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None, env=None):
         self.argvs.append(list(argv))
         code = 0
         if argv[0] == "curl":
@@ -465,3 +465,45 @@ def test_new_repeat_keeps_the_kind_of_store(target):  # noqa: F811
     rig.agent.memory_factory = CountingMemory
     rig.agent.new_repeat()
     assert isinstance(rig.agent.memory, CountingMemory) and CountingMemory.made == 1
+
+
+def test_a_timed_out_llm_episode_records_what_the_graph_had_spent(target, tmp_path):  # noqa: F811
+    # Live run 2026-11-30 (gemma4-16k): proxy-bad-upstream-01 ran 7 diagnostics in 30 minutes,
+    # was timed out by the harness, and its record said 0 tool calls and 0 tokens. Here the
+    # reasoner plans and runs one diagnostic (with token counts), then hangs in assess like a
+    # slow LLM; the harness times out and must record what the checkpoint holds.
+    from diagnoser.ports import Reasoned
+    from evals.diagnoser_agent import FaultScriptedReasoner
+    from evals.harness import Timing, run_episode
+    from test_harness import FakeOps
+
+    class SlowLLM(FaultScriptedReasoner):
+        async def plan(self, state):
+            answer = await super().plan(state)
+            return Reasoned(answer.value, 300, tokens_in=250, tokens_out=50)
+
+        async def next_command(self, state):
+            answer = await super().next_command(state)
+            return Reasoned(answer.value, 200, tokens_in=150, tokens_out=50)
+
+        async def assess(self, state):
+            await asyncio.sleep(60)  # the LLM call the harness gives up on
+
+    rig = Rig(target)
+    rig.agent.reasoner_factory = SlowLLM
+    result = asyncio.run(
+        run_episode(
+            FAULTS["db-stopped-01"],
+            rig.agent,
+            FakeOps(),
+            run_id="r",
+            repeat=1,
+            config={},
+            timing=Timing(poll_s=0.0, inject_check_s=0.0, settle_s=0.0, timeout_s=1.0),
+        )
+    )
+    rec = result.record
+    assert (rec.outcome, rec.agent_outcome, rec.resolved) == ("timeout", None, False)
+    assert rec.tool_calls == 1  # the docker ps -a that ran before the hang
+    assert (rec.tokens_in, rec.tokens_out) == (400, 100)  # plan + next_command, not zeros
+    assert rig.agent._inflight is None  # read once, not left behind for the next episode

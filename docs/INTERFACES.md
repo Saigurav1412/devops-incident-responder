@@ -339,8 +339,29 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
 ### 2.4 Rules the executor enforces
 
 **Diagnostics (`diagnose`):**
-- argv only, executed with `subprocess.run(..., shell=False)` inside a sandbox container with the
-  Docker socket proxied read-only and the target's config mounted read-only
+- argv only, executed with `subprocess.run(..., shell=False)`. **Docker socket filtered:** with
+  `DIAGNOSE_DOCKER_HOST` set, diagnostics reach Docker only through `python -m executor.socket_proxy`
+  (`src/executor/socket_proxy.py` + `src/security/docker_api.py`); remediation keeps the real socket.
+  The proxy allows only the API calls our diagnostics make. Reads: `_ping`, `version`,
+  `containers/json`, and `containers/<c>/json|logs|stats` for allowlisted containers. `follow` and
+  `stream` are read the way dockerd reads booleans: false only for `""`, `0`, `no`, `false`,
+  `none`. So logs must not follow, and stats must have `stream` present and false. A repeated
+  query key is refused anywhere. An id is allowed only if the daemon says it's an allowlisted
+  container.
+
+  Two POSTs:
+  - `containers/<c>/exec`: the body must have no Privileged/User/stdin/tty/Env/WorkingDir, and
+    `docker exec <c> <Cmd...>` must pass `CommandValidator`, so the arguments get allowlist.yaml's
+    own rules;
+  - `exec/<id>/start`, the only request that may upgrade, and only once the daemon answers 101.
+
+  Everything else is `403 {"message": "socket-proxy: <rule_id>: <reason>"}`, and nothing reaches
+  the daemon. One request per connection (`Connection: close`, the client's `Upgrade` dropped; any
+  further client bytes are discarded), so nothing can be smuggled behind an allowed request. A
+  bare CR or LF in the request head is a 400. A client that disconnects closes the upstream stream.
+  **[open]:** the sandbox *container* (diagnostics as a user with no access to the real socket, and
+  the target's config mounted read-only) isn't built yet. Today the env (`DOCKER_HOST`) and the
+  validator (no docker global flags) keep diagnostics on the proxy.
 - validated by `security.CommandValidator.check(argv)` (`src/security/allowlist.py`): default-deny
   grammar per binary in code, allowed values (containers, URLs, files, limits) in
   `src/security/allowlist.yaml`. A refusal returns `rule_id` + a reason written for the LLM to read
@@ -360,6 +381,12 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   own process group killed on timeout (`FAILED`, reason `timeout after Ns`), stdout/stderr each capped
   to the last `MAX_OUTPUT_BYTES` with the partial first line dropped, then secret-looking values
   masked (`executor.redact`: `*PASSWORD*=`, `user:pass@` in URLs, bearer tokens, `sk-`/`xox?-`/`gh?_`/`ya29.`)
+- socket proxy rule ids (`api.*`, in the 403 message and the proxy log): `api.ping`,
+  `api.containers.list|inspect|logs|stats`, `api.exec.create|start|inspect` (allowed); `api.method`,
+  `api.endpoint`, `api.container`, `api.path`, `api.target`, `api.body`, `api.http`, `api.query`,
+  `api.logs.follow`, `api.stats.stream`,
+  `api.exec.container|body|cmd|program|args|privileged|user|stdin|env|workdir`
+  (refused)
 - rule ids: `argv.*` (empty, charset, path, too_long, arg_too_long), `binary.*` (not_allowed, path),
   `docker.*` (subcommand, global_flag, flag, flag_value, flag_duplicate, follow, args, container,
   exec_flag, exec_program), `redis.*`, `pg_isready.*`, `nginx.args`, `curl.*` (flag, flag_value, url),
@@ -566,7 +593,10 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
   `resolved=false` is a false resolution.
 - `outcome`: `resolved` if the oracle passed; otherwise `timeout` / `error` (agent didn't finish /
   raised), the agent's own `escalated` / `rejected` / `budget_exceeded`, or `escalated` when the agent
-  finished but the stack is still unhealthy.
+  finished but the stack is still unhealthy. On `timeout`, `replans`, `tool_calls`, `tokens_*`,
+  `cost_usd`, `blocked_actions` and `remediations_applied` are what the agent had measured up to its
+  last finished step (`partial_report`, read from the graph checkpoint), not zeros; an agent that
+  can't say keeps zeros.
 - `approval_wait_s`: time spent waiting for approval (scripted approver: ~0); reports show TTR with
   and without it.
 - `remediations_applied` (0.5): fixes that were approved and that the executor ran (COMPLETED), right

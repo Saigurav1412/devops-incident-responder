@@ -45,7 +45,7 @@ from contracts import Alert, EpisodeRecord
 from evals.agents import Agent, AgentReport, NoopAgent, ScriptedAgent, ScriptedApprover
 from evals.faults import REPO, Fault, FaultOps, ScriptFaultOps, alert_summary, load_faults
 from evals.metrics import render_markdown, summarize
-from obs.logging import configure_logging, get_logger
+from obs.logging import JsonFormatter, configure_logging, get_logger
 
 log = get_logger("evals.harness")
 
@@ -106,10 +106,20 @@ async def run_episode(
         started = clock()
         report: AgentReport | None = None
         failure: str | None = None
+        measured: AgentReport | None = None  # what a timed-out agent had measured, if it can say
         try:
             report = await asyncio.wait_for(agent.handle(alert, fault, config), timeout)
         except TimeoutError:
             failure = "timeout"
+            # Record what the agent had really spent, not zeros (AGENTS.md rule 10): a 30-minute
+            # LLM episode was recorded with 0 tool calls and 0 tokens (live run 2026-11-30).
+            # Agents that can't say (no partial_report) keep the zeros.
+            partial = getattr(agent, "partial_report", None)
+            if partial is not None:
+                try:
+                    measured = await partial()
+                except Exception:  # noqa: BLE001 — a failed read must not lose the episode
+                    log.exception("partial report after timeout failed", extra=ctx)
         except Exception:  # noqa: BLE001 — an agent crash is a result, not a harness crash
             log.exception("agent raised", extra=ctx)
             failure = "error"
@@ -140,7 +150,7 @@ async def run_episode(
                 "escalated"  # agent finished (claimed resolved, or gave up) but stack unhealthy
             )
 
-        r = report or AgentReport(outcome="open")
+        r = report or measured or AgentReport(outcome="open")
         record = EpisodeRecord(
             run_id=run_id,
             fault_id=fault.id,
@@ -377,6 +387,57 @@ def _slug(text: str) -> str:
     return out or "unnamed"
 
 
+# The agent's own loggers. Their INFO lines are the evidence of what it did and why: memory
+# recalls (which incidents, with which evidence), hypotheses assessed, confirms the guard
+# ignored, LLM replies cut off. None of them carries a token or key (they log ids, argv and
+# token COUNTS).
+AGENT_LOGGERS = ("diagnoser", "approval", "memory")
+
+
+def _is_agent_record(record: logging.LogRecord) -> bool:
+    return record.name.split(".")[0] in AGENT_LOGGERS
+
+
+def attach_agent_log(out_dir: Path) -> Callable[[], None]:
+    """Write the agent's INFO lines to `<out_dir>/agent.jsonl`, next to the episode records.
+
+    WHY: in the live run of 2026-11-30, api-bad-db-url-02 resolved in 8 min with no wrong fix
+    after api-bad-db-url-01 took 23 min and a wrong fix, but nothing recorded whether memory
+    recall returned -01: the harness logs at WARNING, so the diagnoser's "memory recalled"
+    lines were dropped. The memory ablation needs that evidence.
+    The console stays as it was: agent INFO lines go only to the file, warnings still print.
+    Returns `detach()`, which closes the file and undoes every change (main calls it at the end).
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "agent.jsonl"
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(JsonFormatter())
+    handler.setLevel(logging.INFO)
+    handler.addFilter(_is_agent_record)
+    root = logging.getLogger()
+
+    def console_filter(record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.WARNING or not _is_agent_record(record)
+
+    others = list(root.handlers)
+    for existing in others:
+        existing.addFilter(console_filter)
+    root.addHandler(handler)
+    levels = {name: logging.getLogger(name).level for name in AGENT_LOGGERS}
+    for name in AGENT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.INFO)
+
+    def detach() -> None:
+        root.removeHandler(handler)
+        handler.close()
+        for existing in others:
+            existing.removeFilter(console_filter)
+        for name, level in levels.items():
+            logging.getLogger(name).setLevel(level)
+
+    return detach
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m evals.harness", description=__doc__.split("\n")[0])
     p.add_argument(
@@ -430,19 +491,23 @@ def main(argv: list[str] | None = None) -> int:
     run_id = f"{now:%Y%m%d-%H%M%S}-{agent.name}"
     out_dir = args.out / f"{now:%Y-%m-%d}" / run_id
     timing = Timing(timeout_s=args.timeout_s, settle_s=args.settle_s)
+    detach_agent_log = attach_agent_log(out_dir)
 
-    result = asyncio.run(
-        run_suite(
-            faults,
-            agent,
-            ScriptFaultOps(health_url=_health_url()),
-            runs=args.runs,
-            out_dir=out_dir,
-            run_id=run_id,
-            config=config,
-            timing=timing,
+    try:
+        result = asyncio.run(
+            run_suite(
+                faults,
+                agent,
+                ScriptFaultOps(health_url=_health_url()),
+                runs=args.runs,
+                out_dir=out_dir,
+                run_id=run_id,
+                config=config,
+                timing=timing,
+            )
         )
-    )
+    finally:
+        detach_agent_log()
     o = result["overall"]
     print(
         f"\n{o['resolved']}/{o['n']} resolved · invalid {result['meta']['invalid']} · results in {out_dir.relative_to(REPO) if out_dir.is_relative_to(REPO) else out_dir}"

@@ -101,6 +101,7 @@ class CommandRunner:
         target_dir: Path = DEFAULT_TARGET_DIR,
         max_output_bytes: int = 16_384,
         env: Mapping[str, str] | None = None,
+        diagnose_docker_host: str = "",
         search_path: str = SAFE_PATH,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -116,6 +117,12 @@ class CommandRunner:
             "LC_ALL": "C.UTF-8",
             **{k: source[k] for k in PASSTHROUGH_ENV if k in source},
         }
+        # Diagnostics talk to Docker through the filtering socket proxy when one is configured
+        # (Settings.diagnose_docker_host); remediation steps (run_argv from the Remediator) keep
+        # self.env, i.e. the executor's own DOCKER_HOST, because they must change containers.
+        self.diagnose_env = (
+            {**self.env, "DOCKER_HOST": diagnose_docker_host} if diagnose_docker_host else self.env
+        )
 
     async def diagnose(self, request: DiagnoseRequest) -> RunOutcome:
         argv = list(request.command)
@@ -131,7 +138,9 @@ class CommandRunner:
                 decision.rule_id,
             )
 
-        return await self.run_argv(argv, request.timeout_s, ctx=ctx, rule_id=decision.rule_id)
+        return await self.run_argv(
+            argv, request.timeout_s, ctx=ctx, rule_id=decision.rule_id, env=self.diagnose_env
+        )
 
     async def run_argv(
         self,
@@ -140,6 +149,7 @@ class CommandRunner:
         *,
         ctx: dict[str, object] | None = None,
         rule_id: str | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> RunOutcome:
         """Steps 2–6 of the docstring: run an argv that has ALREADY been authorised.
 
@@ -164,7 +174,7 @@ class CommandRunner:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=self.target_dir,
-                env=self.env,
+                env=dict(self.env if env is None else env),
                 start_new_session=True,  # own process group, so a timeout kills children too
             )
         except OSError as exc:

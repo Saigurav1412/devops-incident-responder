@@ -58,7 +58,16 @@ def main() -> None:
         )
 
     validator = CommandValidator()
-    runner = CommandRunner(validator, max_output_bytes=settings.max_output_bytes)
+    runner = CommandRunner(
+        validator,
+        max_output_bytes=settings.max_output_bytes,
+        diagnose_docker_host=settings.diagnose_docker_host,
+    )
+    if not settings.diagnose_docker_host:
+        log.warning(
+            "DIAGNOSE_DOCKER_HOST is not set: diagnostics use the real Docker socket, with only "
+            "the command validator in front of it (start python -m executor.socket_proxy)"
+        )
     remediator = Remediator(runner, key, IdempotencyStore(state))
     app = create_app(runner, remediator, verify, settings.executor_url, validator.summary())
     log.info(
