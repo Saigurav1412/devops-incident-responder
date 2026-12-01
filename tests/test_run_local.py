@@ -278,7 +278,11 @@ def test_all_repeats_only_the_scripted_suite(tmp_path, llm_server):
     env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
     r = _run(tmp_path, "all", "3", "memory=false", env_lines=env)
     assert r.returncode == 0, r.stderr
-    cmds = [x for x in r.stderr.splitlines() if x.startswith("+ uv run python -m evals.")]
+    cmds = [
+        x
+        for x in r.stderr.splitlines()
+        if x.startswith("+ uv run python -m evals.") and "evals.keep_log" not in x
+    ]
     scripted, slice_, attacks = cmds
     assert "--agent diagnoser-scripted" in scripted and "--runs 3 --config memory=false" in scripted
     assert "--agent diagnoser " in slice_ and "--runs 1 " in slice_ and "--config" not in slice_
@@ -291,3 +295,68 @@ def test_a_price_that_isnt_a_number_is_refused_before_anything_starts(tmp_path, 
     r = _run(tmp_path, "slice", env_lines=env, extra_env={"PRICE_IN": price, "PRICE_OUT": "1"})
     assert r.returncode != 0 and "must be numbers" in r.stderr, r.stderr
     assert "+ " not in r.stderr
+
+
+# -- each run keeps its own part of the executor log (evals/keep_log.py) ----------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "results"),
+    [
+        (["scripted", "1"], "evals/results"),
+        (["slice"], "evals/results"),
+        (["attacks"], "evals/adversarial/results"),
+    ],
+    ids=["scripted", "slice", "attacks"],
+)
+def test_every_eval_keeps_the_executor_log_after_it_runs(tmp_path, llm_server, args, results):
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, *args, env_lines=env)
+    assert r.returncode == 0, r.stderr
+    out = r.stderr
+    run_cmd = out.index(
+        "+ uv run python -m evals." + ("adversarial" if "adversarial" in results else "harness")
+    )
+    keep = out.index("+ uv run python -m evals.keep_log ")
+    assert run_cmd < keep
+    assert out[keep:].splitlines()[0].endswith("/executor.log 0 <run>/executor.log")
+
+
+def _keep_fn(tmp_path, log: str, mark: int, dir_: Path, before: str) -> subprocess.CompletedProcess:
+    """Run only log_mark/keep_executor_log from the script, for real (no DRY_RUN)."""
+    fns = re.search(
+        r"^log_mark\(\) \{.*?^\}\n.*?^keep_executor_log\(\) \{.*?^\}\n", TEXT, re.M | re.S
+    )
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(exist_ok=True)
+    (log_dir / "executor.log").write_text(log)
+    script = (
+        f"{fns.group(0)}\nDRY_RUN=0\nLOG_DIR='{log_dir}'\n"
+        f"echo \"mark=$(log_mark)\" >&2\nkeep_executor_log '{dir_}' {mark} '{before}'\n"
+    )
+    return subprocess.run(  # noqa: S603
+        ["bash", "-c", script],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO,
+    )
+
+
+def test_keep_executor_log_copies_only_this_runs_lines(tmp_path):
+    old, new = "old run line\n", '{"message": "remediation rejected", "reason": "x"}\n'
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    r = _keep_fn(tmp_path, old + new, len(old), run_dir, before=str(tmp_path / "older-run"))
+    assert r.returncode == 0, r.stderr
+    assert f"mark={len(old + new)}" in r.stderr  # log_mark = the log's size in bytes
+    assert (run_dir / "executor.log").read_text() == new
+
+
+def test_a_failed_eval_never_puts_its_log_into_an_older_run(tmp_path):
+    # The harness wrote no folder, so latest_run still names the previous run: leave it alone.
+    old_run = tmp_path / "old-run"
+    old_run.mkdir()
+    r = _keep_fn(tmp_path, "line\n", 0, old_run, before=str(old_run))
+    assert r.returncode == 0 and "not kept" in r.stderr, r.stderr
+    assert not (old_run / "executor.log").exists()

@@ -34,7 +34,7 @@ clock plus one LLM call with its retries) doesn't fit inside `--timeout-s`; ever
 the caps it ran with. It refuses before starting anything if `.env` has no `APPROVAL_SIGNING_KEY`, if `LLM_MODEL` is
 missing or the LLM server doesn't list it, or, with `LLM_BASE_URL` empty (OpenAI), if `OPENAI_API_KEY` or
 `PRICE_IN`/`PRICE_OUT` is missing. Unknown ablation keys and bad arguments are refused first. `.env` is read as data, never sourced.
-Logs go to `evals/tmp/run-local-<time>/` (git-ignored). Tests: `tests/test_run_local.py`.
+Logs go to `evals/tmp/run-local-<time>/` (git-ignored); each run's own part of the executor log is also copied into its run folder as `executor.log` (below). Tests: `tests/test_run_local.py`, `tests/test_keep_log.py`.
 
 Each run writes `evals/results/<date>/<run_id>/`:
 
@@ -45,6 +45,7 @@ Each run writes `evals/results/<date>/<run_id>/`:
 | `summary.json` | overall + per-fault numbers (`evals/metrics.py`), each rate with its n |
 | `summary.md` | the same as a table, ready for the report |
 | `agent.jsonl` | the agent's own INFO/WARNING log lines (`diagnoser`, `approval`, `memory` loggers): memory recalls and their ids, hypotheses assessed, confirms the guard ignored, LLM replies cut off. The evidence behind a number; no tokens or keys are logged |
+| `executor.log` | with `evals/run_local.sh` only: the executor's lines for this run (`evals/keep_log.py`), e.g. `remediation rejected` with its `rule_id` and `reason`, the evidence when an agent escalates on a refused fix. Paths shown as `<repo>`/`~`, approval-token-shaped strings redacted |
 
 `evals/results/*/*/` is gitignored; commit a run's folder deliberately (`git add -f`) when it's the
 one you report on, so every number in the report points at its raw data.

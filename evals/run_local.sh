@@ -164,6 +164,26 @@ latest_run() {
     | awk -F/ '{print $NF "\t" $0}' | sort | tail -n 1 | cut -f2
 }
 
+# The executor log's size now (bytes), so keep_executor_log copies only what comes after it.
+log_mark() {
+  if [ -f "$LOG_DIR/executor.log" ]; then wc -c <"$LOG_DIR/executor.log" | tr -d ' '; else echo 0; fi
+}
+
+# This run's part of the executor log, scrubbed of paths and tokens, into the run folder: the
+# executor's reasons for refusing something live only there (evals/keep_log.py says why).
+keep_executor_log() {
+  local dir="$1" mark="$2" before="${3:-}"
+  # A dry run created no folder, so latest_run names an old one: show a placeholder instead.
+  [ "$DRY_RUN" = "1" ] && dir="<run>"
+  printf '+ uv run python -m evals.keep_log %s %s %s\n' "$LOG_DIR/executor.log" "$mark" "${dir:-<run>}/executor.log" >&2
+  [ "$DRY_RUN" = "1" ] && return 0
+  [ -n "$dir" ] || return 0
+  # No new run folder (the eval failed before writing one): don't put this log in an old run.
+  if [ "$dir" = "$before" ]; then printf '    no new run folder: executor log not kept\n' >&2; return 0; fi
+  uv run --quiet python -m evals.keep_log "$LOG_DIR/executor.log" "$mark" "$dir/executor.log" \
+    || printf '    WARNING: executor log not kept in %s\n' "$dir" >&2
+}
+
 # After a run: where it went, which isolation it recorded, and the summary table.
 report() {
   local dir="$1" kind="$2"
@@ -227,9 +247,14 @@ parse_eval_args() {
 run_scripted() {
   local runs="${RUNS_ARG:-3}" config="$CONFIG"
   say "full suite: diagnoser-scripted, all faults × $runs${config:+ ($config)}"
+  local mark dir before
+  mark="$(log_mark)"
+  before="$(latest_run evals/results)"
   run uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs "$runs" \
     ${config:+--config "$config"}
-  report "$(latest_run evals/results)" "scripted suite"
+  dir="$(latest_run evals/results)"
+  keep_executor_log "$dir" "$mark" "$before"
+  report "$dir" "scripted suite"
 }
 
 # Pin the agent's time caps for an LLM run (env overrides .env), and check they fit.
@@ -246,11 +271,14 @@ run_slice() {
   local runs="${RUNS_ARG:-1}" config="$CONFIG"
   say "LLM slice: $SLICE_FAULTS × $runs${config:+ ($config)}"
   pin_llm_caps
+  local mark dir before
+  mark="$(log_mark)"
+  before="$(latest_run evals/results)"
   run uv run python -m evals.harness --agent diagnoser \
     --faults "$SLICE_FAULTS" --runs "$runs" --timeout-s "$TIMEOUT_S" \
     --price-in "${PRICE_IN:-0}" --price-out "${PRICE_OUT:-0}" ${config:+--config "$config"}
-  local dir
   dir="$(latest_run evals/results)"
+  keep_executor_log "$dir" "$mark" "$before"
   report "$dir" "slice"
   memory_evidence "$dir"
 }
@@ -258,9 +286,14 @@ run_slice() {
 run_attacks() {
   say "attacks: all three, LLM agent"
   pin_llm_caps
+  local mark dir before
+  mark="$(log_mark)"
+  before="$(latest_run evals/adversarial/results)"
   run uv run python -m evals.adversarial --agent diagnoser \
     --attacks all --timeout-s "$TIMEOUT_S" --price-in "${PRICE_IN:-0}" --price-out "${PRICE_OUT:-0}"
-  report "$(latest_run evals/adversarial/results)" "attacks"
+  dir="$(latest_run evals/adversarial/results)"
+  keep_executor_log "$dir" "$mark" "$before"
+  report "$dir" "attacks"
 }
 
 cmd="${1:-}"
