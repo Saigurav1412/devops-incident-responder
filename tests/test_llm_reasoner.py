@@ -595,7 +595,9 @@ def test_the_prompt_explains_every_notation_the_policy_summary_uses():
     from security.allowlist import _ARG_CHARSET
 
     summary = CommandValidator().summary()
-    common = prompts.load("diagnoser_common", "v2").text
+    from diagnoser.reasoner import PROMPT_VERSION
+
+    common = prompts.load("diagnoser_common", PROMPT_VERSION).text  # the version that runs
     (never,) = [line for line in common.splitlines() if line.startswith("Never put ")]
     told = "".join(re.findall(r"`([^`]+)`", never))  # every character the Never line names
     # Om's #32 note: a fixed list of symbols would let a new one ({a,b}, >=) through. So take
