@@ -23,7 +23,7 @@ and in their own PROCESS_LOG.
 
 Goal: both of you can work in parallel for four days without blocking each other.
 
-- [ ] Repo created, `main` protected, PRs need one review (repo + review-on-every-PR practice: yes, e.g. #1/#2 approved by Sai; branch protection itself couldn't be read with Om's token, 2026-11-30: Sai to confirm in Settings → Branches)
+- [x] Repo created, `main` protected, PRs need one review (review on every PR since #1/#2. Branch protection set by Sai on 2026-11-30 and read back with `gh api repos/:owner/:repo/branches/main/protection` on 2026-12-01: 1 approving review, required check `test`, enforced for admins, no force pushes or deletions)
 - [x] `.gitattributes` (`* text=auto eol=lf`), `.gitignore`, `.env.example`, `.python-version` (3.12), `uv` lockfile
 - [x] `AGENTS.md` + `CLAUDE.md` (one-line import) committed
 - [x] `docs/INTERFACES.md` reviewed and agreed by both; the Pydantic models in `src/contracts/` written from it (#1, #2, approved by Sai; kept in step since, `tests/test_contracts.py`)
