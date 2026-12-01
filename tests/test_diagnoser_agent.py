@@ -55,7 +55,7 @@ class FakeProcessRunner(CommandRunner):
         self.health = list(health)
         self.argvs: list[list[str]] = []
 
-    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None):
+    async def run_argv(self, argv, timeout_s, *, ctx=None, rule_id=None, env=None):
         self.argvs.append(list(argv))
         code = 0
         if argv[0] == "curl":
