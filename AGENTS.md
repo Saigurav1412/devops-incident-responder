@@ -43,6 +43,7 @@ evals/          faults/, harness.py, adversarial/, results/<date>/ (Om)
 deploy/         cloudrun/ (Sai), vm/ and sandbox/ (Om; sandbox/ = the diagnostics container), ollama/ (local dev model, both)
 tests/
 docs/           INTERFACES, PHASES, DECISIONS, HANDOFF
+scripts/        capability_map.py: the README's Capability-to-Code Map, generated from the code (both)
 handoffs/       one file per session: YYYY-MM-DD-HHMM-<name>.md (never edited after commit)
 notes/          personal process notes: om.md, sai.md (feed each PROCESS_LOG)
 .claude/commands/handoff.md   the /handoff command (follows docs/HANDOFF.md)
@@ -74,6 +75,7 @@ evals/run_local.sh scripted 3 | slice 1 | attacks   # the agreed eval runs, sand
 SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
 # proxy-only mode on a Linux host (same walkthrough §1); then DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-proxy/docker.sock
 mkdir -p /tmp/ir-proxy && uv run python -m executor.socket_proxy --listen /tmp/ir-proxy/docker.sock
+uv run python scripts/capability_map.py   # regenerate the README's capability map (line numbers); --check at freeze
 RUN_DOCKER_TESTS=1 uv run pytest tests/test_socket_proxy_docker.py tests/test_runner_docker.py tests/test_sandbox_docker.py   # needs ./target/up.sh
 ```
 
