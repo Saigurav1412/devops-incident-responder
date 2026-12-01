@@ -8,7 +8,8 @@ Docker Desktop. Settings that aren't in the run's recorded config:
 - the executor on port 18082 with a fresh signing key and dev token (not written anywhere).
 
 Every episode records `diagnostics_isolation: sandbox`. The run's signing key appears 0 times in the
-executor and harness logs (checked against the key itself). The files committed here hold no
+executor's log (checked against the key itself); the harness output has no 64-hex string other than
+Docker image digests. The files committed here hold no
 token- or key-shaped string (40+ hex, `<10 digits>.<hex>`, `Bearer`, `xox`) and no local path.
 `target/oracle.sh` ok after the run.
 
