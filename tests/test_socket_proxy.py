@@ -461,15 +461,18 @@ def test_a_private_or_0755_directory_is_accepted(tmp_path):
         sp._check_listen_dir(d)
 
 
-def test_socket_owner_chowns_the_socket_and_keeps_it_0600(tmp_path, monkeypatch):
+def test_socket_owner_chowns_the_socket_and_keeps_it_0600(sockets, monkeypatch):
     import executor.socket_proxy as sp
 
     seen = []
     monkeypatch.setattr(sp.os, "chown", lambda path, uid, gid: seen.append((Path(path), uid, gid)))
-    listen = tmp_path / "s" / "docker.sock"
+    upstream, listen = sockets
+    # The short-path fixture: macOS's pytest tmp_path (/private/var/folders/...) is past the
+    # 104-byte AF_UNIX limit (Sai's #31 review). Asserted, so Linux CI catches a regression too.
+    assert len(str(listen).encode()) < 104
 
     async def go():
-        server = await serve(listen, str(tmp_path / "up.sock"), POLICY, socket_owner=(1000, 1001))
+        server = await serve(listen, str(upstream), POLICY, socket_owner=(1000, 1001))
         mode = listen.stat().st_mode & 0o777
         server.close()
         await server.wait_closed()
