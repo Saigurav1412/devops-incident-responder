@@ -378,9 +378,20 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   - runs an init as PID 1 (`init: true`), which reaps each exec's leftover processes. Without it,
     busybox `timeout`'s watchdogs pile up as zombies until `pids_limit` refuses new execs
     (`procReady not received`, found on WSL2, 2026-11-30); `tests/test_sandbox_docker.py` checks it;
-  - has only two mounts: the proxy's socket directory (its `DOCKER_HOST`) and `target/runtime/`
-    read-only. The real socket is never mounted, and neither is `known-good/`;
+  - has only two mounts: the `proxy-socket` named volume, read-only (its `DOCKER_HOST`,
+    `unix:///run/ir/docker.sock`), and `target/runtime/` read-only. The real socket is never
+    mounted, and neither is `known-good/`;
   - uses the host network, so the allowlisted health URL means the same inside (DECISIONS 2026-11-29).
+
+  **Proxy container** (`ir-proxy`, same compose file, `deploy/sandbox/proxy.Dockerfile`): the socket
+  proxy runs next to the sandbox, not on the host, because a host socket isn't connectable from
+  Docker Desktop's VM on macOS (DECISIONS 2026-11-30). It mounts the real `/var/run/docker.sock`
+  (read-only mount) and `proxy-socket`; runs as root with every capability dropped except CHOWN, a
+  read-only root filesystem and no network; and chowns its 0600 socket to `SANDBOX_UID:SANDBOX_GID`
+  (`--socket-owner`). The proxy refuses a socket directory not owned by its own user or writable by
+  group/others. **Startup check:** with `DIAGNOSE_SANDBOX` set, the executor runs `docker version`
+  inside the sandbox (`CommandRunner.check_sandbox`) and exits with status 2 if that can't reach the
+  daemon, so it never advertises `isolation:sandbox` with a broken sandbox.
 - validated by `security.CommandValidator.check(argv)` (`src/security/allowlist.py`): default-deny
   grammar per binary in code, allowed values (containers, URLs, files, limits) in
   `src/security/allowlist.yaml`. A refusal returns `rule_id` + a reason written for the LLM to read

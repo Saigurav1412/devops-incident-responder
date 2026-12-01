@@ -58,6 +58,8 @@ SANDBOX_WORKDIR = "/target"
 # killing the client doesn't stop the process inside the container, so `timeout -s KILL` does,
 # just after.
 SANDBOX_KILL_GRACE_S = 2
+# Startup check (check_sandbox): long enough for a cold `docker exec` on Docker Desktop.
+SANDBOX_CHECK_TIMEOUT_S = 15
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TARGET_DIR = REPO_ROOT / "target"
@@ -169,6 +171,35 @@ class CommandRunner:
             str(timeout_s + SANDBOX_KILL_GRACE_S),
             *argv,
         ]
+
+    async def check_sandbox(self, timeout_s: int = SANDBOX_CHECK_TIMEOUT_S) -> tuple[bool, str]:
+        """Can a diagnostic inside the sandbox reach the Docker daemon through the proxy?
+
+        Runs `docker version` the same way every sandboxed diagnostic runs (sandbox_argv: in the
+        container, whose only Docker access is the proxy). Returns (ok, detail): the daemon's
+        version, or why it failed. The executor calls this once at startup and refuses to start
+        on failure (executor/__main__.py).
+
+        WHY: a sandbox that can't reach the proxy still fails closed, but every Docker diagnostic
+        then fails and the Agent Card would still say `isolation:sandbox`, so an eval would score
+        "the agent couldn't see a container" as agent failures (Sai's #31 review, macOS).
+        """
+        if not self.sandbox:
+            return False, "no sandbox configured"
+        argv = ["docker", "version", "--format", "{{.Server.Version}}"]
+        out = await self.run_argv(
+            self.sandbox_argv(argv, timeout_s),
+            timeout_s,
+            ctx={"check": "sandbox", "sandbox": self.sandbox},
+        )
+        result = out.result
+        if out.state == "completed" and isinstance(result, CommandResult):
+            version = result.stdout.strip()
+            if result.exit_code == 0 and version:
+                return True, f"docker {version} via the proxy"
+            return False, (result.stderr.strip() or result.stdout.strip() or "no output")[-500:]
+        reason = getattr(result, "reason", out.state)
+        return False, str(reason)[-500:]
 
     async def diagnose(self, request: DiagnoseRequest) -> RunOutcome:
         argv = list(request.command)
