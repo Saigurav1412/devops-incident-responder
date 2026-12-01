@@ -69,6 +69,7 @@ uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs 3 
 uv run python -m evals.harness --agent diagnoser --faults all --runs 3 --timeout-s 1800 \
     --price-in <USD/1M in> --price-out <USD/1M out>                              # LLM from .env (LLM_MODEL, LLM_BASE_URL)
 uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800  # prompt-injection attacks (evals/adversarial/README.md)
+evals/run_local.sh scripted 3 | slice 1 | attacks   # the agreed eval runs, sandboxed, one command each (evals/README.md)
 # diagnostics sandbox + its socket proxy, both containers (docs/walkthroughs/socket-proxy.md §4); then DIAGNOSE_SANDBOX=ir-sandbox
 SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
 # proxy-only mode on a Linux host (same walkthrough §1); then DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-proxy/docker.sock
