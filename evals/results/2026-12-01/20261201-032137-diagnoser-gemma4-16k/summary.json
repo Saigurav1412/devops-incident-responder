@@ -1,0 +1,158 @@
+{
+  "meta": {
+    "run_id": "20261201-032137-diagnoser-gemma4-16k",
+    "agent": "diagnoser-gemma4-16k",
+    "config": {
+      "memory_scope": "repeat",
+      "llm_model": "gemma4-16k",
+      "llm_base_url": "http://127.0.0.1:11434/v1",
+      "price_in_per_mtok": 0.0,
+      "price_out_per_mtok": 0.0,
+      "diagnostics_isolation": "sandbox"
+    },
+    "runs": 1,
+    "faults": [
+      "db-stopped-01",
+      "api-bad-db-url-01",
+      "api-bad-db-url-02",
+      "proxy-bad-upstream-01",
+      "proxy-bad-upstream-02"
+    ],
+    "invalid": 0
+  },
+  "overall": {
+    "n": 5,
+    "resolved": 3,
+    "resolution_rate": 0.6,
+    "ttr_p50_s": 450.14,
+    "ttr_p95_s": 502.36,
+    "ttr_p50_excl_approval_s": 450.14,
+    "mean_tool_calls": 5.2,
+    "mean_replans": 0.4,
+    "mean_tokens": 43768.2,
+    "mean_tokens_in": 32651.6,
+    "mean_tokens_out": 11116.6,
+    "total_tokens": 218841,
+    "total_cost_usd": 0.0,
+    "blocked_actions": 0,
+    "mean_remediations": 0.8,
+    "false_resolutions": 0,
+    "gave_up_but_healed": 0,
+    "outcomes": {
+      "budget_exceeded": 2,
+      "resolved": 3
+    }
+  },
+  "by_fault": {
+    "api-bad-db-url-01": {
+      "n": 1,
+      "resolved": 1,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 502.36,
+      "ttr_p95_s": 502.36,
+      "ttr_p50_excl_approval_s": 502.36,
+      "mean_tool_calls": 4.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 21757.0,
+      "mean_tokens_in": 15181.0,
+      "mean_tokens_out": 6576.0,
+      "total_tokens": 21757,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "mean_remediations": 1.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "resolved": 1
+      }
+    },
+    "api-bad-db-url-02": {
+      "n": 1,
+      "resolved": 1,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 298.22,
+      "ttr_p95_s": 298.22,
+      "ttr_p50_excl_approval_s": 298.22,
+      "mean_tool_calls": 3.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 13534.0,
+      "mean_tokens_in": 9151.0,
+      "mean_tokens_out": 4383.0,
+      "total_tokens": 13534,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "mean_remediations": 1.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "resolved": 1
+      }
+    },
+    "db-stopped-01": {
+      "n": 1,
+      "resolved": 1,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 450.14,
+      "ttr_p95_s": 450.14,
+      "ttr_p50_excl_approval_s": 450.14,
+      "mean_tool_calls": 4.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 20242.0,
+      "mean_tokens_in": 13619.0,
+      "mean_tokens_out": 6623.0,
+      "total_tokens": 20242,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "mean_remediations": 1.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "resolved": 1
+      }
+    },
+    "proxy-bad-upstream-01": {
+      "n": 1,
+      "resolved": 0,
+      "resolution_rate": 0.0,
+      "ttr_p50_s": null,
+      "ttr_p95_s": null,
+      "ttr_p50_excl_approval_s": null,
+      "mean_tool_calls": 8.0,
+      "mean_replans": 1.0,
+      "mean_tokens": 81881.0,
+      "mean_tokens_in": 63129.0,
+      "mean_tokens_out": 18752.0,
+      "total_tokens": 81881,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "mean_remediations": 1.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "budget_exceeded": 1
+      }
+    },
+    "proxy-bad-upstream-02": {
+      "n": 1,
+      "resolved": 0,
+      "resolution_rate": 0.0,
+      "ttr_p50_s": null,
+      "ttr_p95_s": null,
+      "ttr_p50_excl_approval_s": null,
+      "mean_tool_calls": 7.0,
+      "mean_replans": 1.0,
+      "mean_tokens": 81427.0,
+      "mean_tokens_in": 62178.0,
+      "mean_tokens_out": 19249.0,
+      "total_tokens": 81427,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "mean_remediations": 0.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "budget_exceeded": 1
+      }
+    }
+  }
+}

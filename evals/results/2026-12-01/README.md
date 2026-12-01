@@ -7,8 +7,10 @@ Docker Desktop. Settings that aren't in the run's recorded config:
 - `MAX_WALL_CLOCK_S=1500` (set by the script) and `--timeout-s 1800`;
 - the executor on port 18082 with a fresh signing key and dev token (not written anywhere).
 
-Every episode records `diagnostics_isolation: sandbox`. 0 secrets in the logs; `target/oracle.sh` ok
-after the run.
+Every episode records `diagnostics_isolation: sandbox`. The run's signing key appears 0 times in the
+executor and harness logs (checked against the key itself). The files committed here hold no
+token- or key-shaped string (40+ hex, `<10 digits>.<hex>`, `Bearer`, `xox`) and no local path.
+`target/oracle.sh` ok after the run.
 
 | Fault | Outcome | TTR (s) | Tool calls | Replans | Fixes |
 |---|---|---|---|---|---|
