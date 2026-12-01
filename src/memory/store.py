@@ -79,6 +79,21 @@ def _failing(tokens: frozenset[str]) -> frozenset[str]:
     return frozenset(t for t in tokens if t.startswith("failing:"))
 
 
+# State tokens that come and go with TIMING rather than with the fault: a container's healthcheck
+# turns `unhealthy` some seconds after a dependency breaks (api's healthcheck calls the same /health
+# the alert probes). Live run 2026-12-01 (gemma4-16k, sandboxed): a minute or two into
+# db-stopped-01 AND api-bad-db-url-01 the listing showed `api:unhealthy`, the only state the two
+# shared, so api-bad-db-url-01 recalled db-stopped-01's "restart db". `containers:all_up` is the
+# same "no hard state" from an earlier moment. Both still rank; neither can make a match alone.
+SOFT_STATE_SUFFIXES = (":unhealthy",)
+ALL_UP = "containers:all_up"  # diagnoser/evidence.py ALL_UP; a test checks the two agree
+
+
+def _hard(state: frozenset[str]) -> frozenset[str]:
+    """The state tokens a fault sets directly (exited, restarting, created...): the match key."""
+    return frozenset(t for t in state if t != ALL_UP and not t.endswith(SOFT_STATE_SUFFIXES))
+
+
 def _kinds(tokens: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
     alert = frozenset(t for t in tokens if t.startswith(ALERT_TOKEN_PREFIXES))
     return tokens - alert, alert
@@ -90,8 +105,9 @@ class InMemoryIncidentMemory:
     Ranking (DECISIONS "Memory recall key"):
       * a query WITHOUT evidence (the first recall, before any diagnostic): alert-word overlap;
       * a query WITH state tokens (the second recall, after the first container listing): only
-        records whose container states AND alert tokens (when the query has any) overlap the
-        query's, and that name one of the query's failing dependencies (if it names any), count;
+        records with the SAME hard container states (exited/restarting/...; `unhealthy` is
+        timing, not the fault: SOFT_STATE_SUFFIXES), alert tokens that overlap the query's
+        (when it has any), and one of the query's failing dependencies (if it names any), count;
         they rank by state overlap, then alert-token overlap, then words. WHY: on PR #25's faults several
         different faults have byte-identical alerts, so the words can't tell them apart, while
         the container states can (tests/test_memory_recall.py, real captured data). And a
@@ -130,11 +146,14 @@ class InMemoryIncidentMemory:
                 )
                 failing, record_failing = _failing(query_alert), _failing(alert)
                 if (
-                    score[0] == 0
+                    not state
+                    or _hard(query_state) != _hard(state)
                     or (query_alert and score[1] == 0)
                     or (failing and failing.isdisjoint(record_failing))
                 ):
-                    # Different container states, a different kind of alert (e.g. no HTTP
+                    # No container evidence on the record, different HARD container states (a
+                    # container that exited or restarts in one and not the other; `unhealthy`
+                    # and `all_up` don't count, see SOFT_STATE_SUFFIXES), a different kind of alert (e.g. no HTTP
                     # response at all vs a 502), or the query names a failing dependency the
                     # record doesn't (cache vs db, both "all up + 503": found in #29's
                     # within-repeat measurement):

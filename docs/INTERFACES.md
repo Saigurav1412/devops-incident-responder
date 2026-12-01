@@ -467,8 +467,10 @@ class IncidentMemory(Protocol):
 - **Two recalls:** `recall_memory` (alert only) before planning; then, in `diagnose`, once, right
   after the first completed `docker ps -a`/`--all` listing taken before any fix (a plain `docker ps`
   lists running containers only, so it doesn't count), a second recall keyed on
-  alert + evidence that replaces `recalled`. Ranking for a query with state tokens: records whose
-  state tokens don't overlap, or (if the query has alert tokens) whose alert tokens don't, or that
+  alert + evidence that replaces `recalled`. Ranking for a query with state tokens: records with no
+  state tokens, or whose HARD states differ from the query's (every state token except
+  `<service>:unhealthy` and `containers:all_up`: a healthcheck turns unhealthy with timing, not
+  with the fault), or (if the query has alert tokens) whose alert tokens don't overlap, or that
   name none of the query's `failing:<dep>` tokens (if it has any), are not returned; the rest rank by state overlap, then alert-token overlap, then alert words (Jaccard;
   ties keep insertion order). A query without evidence ranks by alert words, as before. Why and
   the measured effect: DECISIONS 2026-11-30 memory row, `tests/test_memory_recall.py`.

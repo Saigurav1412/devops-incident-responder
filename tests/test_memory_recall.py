@@ -154,6 +154,7 @@ def test_the_look_alikes_have_identical_alerts_but_different_evidence():
 
 def test_memory_and_diagnoser_agree_on_which_tokens_describe_the_alert():
     assert store.ALERT_TOKEN_PREFIXES == ALERT_TOKEN_PREFIXES
+    assert store.ALL_UP == ALL_UP
 
 
 # --- recall on the real data ------------------------------------------------------------------
@@ -468,3 +469,73 @@ def test_a_record_must_name_one_of_the_querys_failing_dependencies():
         )
     )
     assert _second_recall(memory, "api-bad-db-url-02") == []
+
+
+# --- live timing: a healthcheck turns `unhealthy` with time, not with the fault ------------------
+
+# The evidence each second recall logged in the live sandboxed run 2026-12-01
+# (evals/results/2026-12-01/20261201-032137-diagnoser-gemma4-16k/agent.jsonl). The listings
+# were taken 1-2.5 minutes into each fault (the LLM plans first), by which time api's
+# healthcheck (it calls the same failing /health) had turned unhealthy. The captures above were
+# taken seconds in, so they never showed it.
+LIVE_EVIDENCE = {
+    "db-stopped-01": ["api:unhealthy", "db:exited:0", "failing:db", "http:503"],
+    "api-bad-db-url-01": ["api:unhealthy", "failing:db", "http:503"],
+}
+
+
+def _live_record(fault_id: str, evidence: list[str]) -> IncidentRecord:
+    return _record(fault_id).model_copy(
+        update={"symptoms": compose_symptoms(f"proxy {DATA[fault_id]['alert_summary']}", evidence)}
+    )
+
+
+def _live_query(fault_id: str, evidence: list[str]) -> str:
+    return compose_symptoms(f"proxy {DATA[fault_id]['alert_summary']}", evidence)
+
+
+def test_a_shared_unhealthy_container_does_not_make_a_db_fault_a_repeat():
+    # The live bug: api-bad-db-url-01 recalled db-stopped-01 ("restart db", a wrong fix there)
+    # because `api:unhealthy` was the only state the two shared. db exited in one, not the other.
+    memory = InMemoryIncidentMemory()
+    memory.save(_live_record("db-stopped-01", LIVE_EVIDENCE["db-stopped-01"]))
+    query = _live_query("api-bad-db-url-01", LIVE_EVIDENCE["api-bad-db-url-01"])
+    assert [r.incident_id for r in memory.find_similar(query)] == []
+    # And the other way round (a db-stopped incident after an api-bad-db-url one).
+    memory = InMemoryIncidentMemory()
+    memory.save(_live_record("api-bad-db-url-01", LIVE_EVIDENCE["api-bad-db-url-01"]))
+    query = _live_query("db-stopped-01", LIVE_EVIDENCE["db-stopped-01"])
+    assert [r.incident_id for r in memory.find_similar(query)] == []
+
+
+@pytest.mark.parametrize(
+    ("record_evidence", "query_evidence"),
+    [
+        (LIVE_EVIDENCE["api-bad-db-url-01"], LIVE_EVIDENCE["api-bad-db-url-01"]),  # both late
+        (LIVE_EVIDENCE["api-bad-db-url-01"], None),  # record late, query early (captured)
+        (None, LIVE_EVIDENCE["api-bad-db-url-01"]),  # record early, query late
+    ],
+    ids=["both-late", "record-late", "query-late"],
+)
+def test_the_real_repeat_is_still_recalled_whatever_the_timing(record_evidence, query_evidence):
+    # api-bad-db-url-02 is the repeat of -01 (fault.yaml repeat_of). Whether api had turned
+    # unhealthy when either listing was taken is timing, so it must not decide the match.
+    memory = InMemoryIncidentMemory()
+    memory.save(
+        _live_record("api-bad-db-url-01", record_evidence or _evidence("api-bad-db-url-01"))
+    )
+    memory.save(_live_record("db-stopped-01", LIVE_EVIDENCE["db-stopped-01"]))  # the look-alike
+    query = _live_query("api-bad-db-url-02", query_evidence or _evidence("api-bad-db-url-02"))
+    assert [r.incident_id for r in memory.find_similar(query)] == ["api-bad-db-url-01"]
+
+
+def test_a_record_without_container_evidence_never_matches_an_all_up_query():
+    # With `unhealthy`/`all_up` not counting as hard states, an evidence-less record and an
+    # all-up query both have NO hard states. The alert-token gate drops it when the query has
+    # alert tokens; this is the case without (an alert that wasn't a probe): the record must
+    # still not come back, since nothing about its containers is known.
+    memory = InMemoryIncidentMemory()
+    memory.save(
+        _record("api-bad-db-url-01").model_copy(update={"symptoms": "proxy the site is down"})
+    )
+    assert memory.find_similar(compose_symptoms("proxy the site is down", [ALL_UP])) == []
