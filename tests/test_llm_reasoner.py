@@ -383,12 +383,16 @@ def _deps(script, executor=None, memory=None):
     return deps, chat, executor
 
 
-def test_llm_driven_incident_pauses_for_approval_and_resolves():
+def test_llm_driven_incident_pauses_for_approval_and_resolves(caplog):
     deps, chat, executor = _deps([PLAN, COMMAND, CONFIRM, PROPOSE])
     graph = build_graph(deps)
-    paused = run(
-        graph.ainvoke(new_incident_state(state()["alert"], T0, "inc-1"), thread_config("inc-1"))
-    )
+    with caplog.at_level("INFO", logger="diagnoser.nodes"):
+        paused = run(
+            graph.ainvoke(new_incident_state(state()["alert"], T0, "inc-1"), thread_config("inc-1"))
+        )
+    # The params are in the log line, so a refused fix can be explained from agent.jsonl alone.
+    (proposed_line,) = [r for r in caplog.records if r.getMessage() == "fix proposed"]
+    assert proposed_line.params == {"service": "db"}
 
     proposed = paused["__interrupt__"][0].value["proposed"]
     assert proposed["action"] == "restart_service" and proposed["params"] == {"service": "db"}
