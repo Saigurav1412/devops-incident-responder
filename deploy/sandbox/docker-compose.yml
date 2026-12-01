@@ -1,0 +1,94 @@
+# The diagnostics sandbox and its socket proxy, both as containers. Run from the repo root:
+#
+#   SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
+#   DIAGNOSE_SANDBOX=ir-sandbox uv run python -m executor ...
+#
+# The executor refuses to start if `docker exec ir-sandbox docker version` fails (runner.py
+# check_sandbox), so a broken setup can't advertise isolation:sandbox.
+#
+# WHY the proxy is a container too: on macOS, Docker Desktop runs containers in a Linux VM, and
+# its file sharing doesn't carry unix-socket connections from the Mac into the VM. With the proxy
+# on the Mac, the sandbox saw the socket but couldn't connect (Sai's #31 review). Here the proxy,
+# its socket (the `proxy-socket` named volume) and the real /var/run/docker.sock all live where the
+# containers run, the same on macOS and on WSL2/Linux.
+#
+# What each container can reach, and why each line is here (tests/test_sandbox.py checks them):
+#   proxy:
+#     - the real Docker socket (it's the one component that needs it), read-only mount;
+#     - writes only its own socket, into `proxy-socket`, chowned to the sandbox's user (0600);
+#     - root inside (root owns docker.sock on Linux and in Docker Desktop's VM), but every
+#       capability dropped except CHOWN (for that chown), no privilege escalation, a read-only
+#       root filesystem and NO network: it talks unix sockets only.
+#   sandbox:
+#     - Docker: only the proxy's socket, via the shared volume mounted read-only (it can connect,
+#       not replace the socket). The real /var/run/docker.sock is never mounted.
+#     - Files: target/runtime/ read-only at /target/runtime (what `cat runtime/...` reads), /tmp
+#       as a small tmpfs, and nothing else; the root filesystem is read-only.
+#     - Privileges: the executor's uid (not root), no capabilities, no privilege escalation,
+#       small pid and memory limits.
+#     - Network: the HOST's network, so the allowlisted `curl http://127.0.0.1:8088/health` means
+#       the same as outside. Trade-off: the network isn't narrowed; curl is still limited to that
+#       one URL by the validator, and nothing in here can open a socket any other way (no shell
+#       through the validator). A compose-network alternative needs a different health URL.
+#       Checked on Docker Desktop too (Sai, #31: host-network curl returned 200).
+name: ir-sandbox
+
+services:
+  proxy:
+    build:
+      context: ../..
+      dockerfile: deploy/sandbox/proxy.Dockerfile
+    image: ir-proxy:local
+    container_name: ir-proxy
+    # Appended to the image's ENTRYPOINT (--listen /run/ir/docker.sock --upstream /var/run/docker.sock).
+    command: ["--socket-owner", "${SANDBOX_UID:-1000}:${SANDBOX_GID:-1000}"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 128m
+    network_mode: none
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - proxy-socket:/run/ir
+    healthcheck:
+      # Healthy once the socket exists, so the sandbox starts after it.
+      test: ["CMD", "python", "-c", "import os,stat,sys; sys.exit(not stat.S_ISSOCK(os.stat('/run/ir/docker.sock').st_mode))"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    restart: unless-stopped
+
+  sandbox:
+    build: .
+    image: ir-sandbox:local
+    container_name: ir-sandbox
+    user: "${SANDBOX_UID:-1000}:${SANDBOX_GID:-1000}"
+    # Docker's init (tini) as PID 1, so finished processes are reaped. Without it PID 1 is
+    # `sleep`, which never reaps: busybox's `timeout` leaves its watchdog process behind on
+    # every exec, and after ~60 execs the pids_limit refused new ones ("procReady not
+    # received", found live on WSL2, 2026-11-30).
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    network_mode: host
+    environment:
+      DOCKER_HOST: unix:///run/ir/docker.sock
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - proxy-socket:/run/ir:ro
+      - ../../target/runtime:/target/runtime:ro
+    restart: unless-stopped
+    depends_on:
+      proxy:
+        condition: service_healthy
+
+volumes:
+  # The proxy's socket, shared by the two containers only (never a host directory: see the top).
+  proxy-socket:

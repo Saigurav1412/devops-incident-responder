@@ -11,6 +11,7 @@ and send `Authorization: Bearer <that>`. It only works when bound to 127.0.0.1.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hmac
 import os
 from pathlib import Path
@@ -62,11 +63,32 @@ def main() -> None:
         validator,
         max_output_bytes=settings.max_output_bytes,
         diagnose_docker_host=settings.diagnose_docker_host,
+        sandbox=settings.diagnose_sandbox,
     )
-    if not settings.diagnose_docker_host:
+    if settings.diagnose_sandbox:
+        # Fail closed AND honest: refuse to start rather than advertise isolation:sandbox with a
+        # sandbox that can't reach the Docker daemon (runner.check_sandbox).
+        ok, detail = asyncio.run(runner.check_sandbox())
+        if not ok:
+            log.error(
+                "the sandbox can't reach the Docker daemon through the socket proxy; not starting "
+                "(docs/walkthroughs/socket-proxy.md §4)",
+                extra={"sandbox": settings.diagnose_sandbox, "detail": detail},
+            )
+            raise SystemExit(2)
+        log.info(
+            "diagnostics run in the sandbox container",
+            extra={"sandbox": settings.diagnose_sandbox, "check": detail},
+        )
+    elif not settings.diagnose_docker_host:
         log.warning(
-            "DIAGNOSE_DOCKER_HOST is not set: diagnostics use the real Docker socket, with only "
-            "the command validator in front of it (start python -m executor.socket_proxy)"
+            "neither DIAGNOSE_SANDBOX nor DIAGNOSE_DOCKER_HOST is set: diagnostics use the real "
+            "Docker socket, with only the command validator in front of it (deploy/sandbox/)"
+        )
+    else:
+        log.warning(
+            "DIAGNOSE_SANDBOX is not set: diagnostics go through the socket proxy but run as the "
+            "executor's user, who can reach the real socket (deploy/sandbox/)"
         )
     remediator = Remediator(runner, key, IdempotencyStore(state))
     app = create_app(runner, remediator, verify, settings.executor_url, validator.summary())

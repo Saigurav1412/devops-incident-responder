@@ -1,7 +1,7 @@
 """A filtering proxy in front of the Docker socket, for diagnostics (INTERFACES §2.4 sandbox).
 
-    uv run python -m executor.socket_proxy --listen /tmp/ir-docker-ro.sock
-    DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-docker-ro.sock uv run python -m executor ...
+    mkdir -p /tmp/ir-proxy && uv run python -m executor.socket_proxy --listen /tmp/ir-proxy/docker.sock
+    DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-proxy/docker.sock uv run python -m executor ...
 
 WHAT: listens on a unix socket, and for every HTTP request the docker CLI sends, asks
       `security.docker_api.DockerApiPolicy` whether it may pass. Allowed requests go to the real
@@ -135,6 +135,10 @@ async def _drain_client(reader: asyncio.StreamReader) -> None:
     Never forwarded (one request per connection). Its only job is to notice that the client is
     gone, so an idle response stream (logs on a quiet container) doesn't hold a proxy task and
     a daemon connection forever (Sai's side finding on #30).
+
+    EOF counts as gone, a half-close (`shutdown(SHUT_WR)` after the request) included: such a
+    client gets an empty response. On purpose, not a bug: the docker CLI never half-closes, and
+    this way a client can't keep a stream open after hanging up (fails closed; Sai's #30 nit).
     """
     with contextlib.suppress(ConnectionError, asyncio.IncompleteReadError):
         while await reader.read(65536):
@@ -302,8 +306,44 @@ class SocketProxy:
         return method, target, version, headers, body
 
 
-async def serve(listen: Path, upstream: str, policy: DockerApiPolicy) -> asyncio.base_events.Server:
-    """Start the proxy on a fresh unix socket at `listen` (mode 0600). Returns the server."""
+def _check_listen_dir(directory: Path) -> None:
+    """Refuse a socket directory someone else could control.
+
+    WHY: the sandbox connects to whatever socket sits at this path. `mkdir(exist_ok=True)` keeps
+    an existing directory as it is, so on a shared host another user who created `/tmp/ir-proxy`
+    first (or a group/other-writable one) could swap the socket (Sai's #31 review). The directory
+    must belong to the proxy's own user and be writable by nobody else. Docker's named volume
+    (deploy/sandbox/, root-owned 0755, the proxy runs as root there) and `mkdir -p` (0755) pass.
+    """
+    st = directory.stat()
+    if st.st_uid != os.geteuid():
+        raise PermissionError(
+            f"{directory} belongs to uid {st.st_uid}, not this process ({os.geteuid()}): "
+            "refusing to put the proxy socket there"
+        )
+    if st.st_mode & 0o022:
+        raise PermissionError(
+            f"{directory} is writable by group or others (mode {st.st_mode & 0o777:o}): "
+            "refusing to put the proxy socket there"
+        )
+
+
+async def serve(
+    listen: Path,
+    upstream: str,
+    policy: DockerApiPolicy,
+    socket_owner: tuple[int, int] | None = None,
+) -> asyncio.base_events.Server:
+    """Start the proxy on a fresh unix socket at `listen` (mode 0600). Returns the server.
+
+    `socket_owner` (uid, gid): chown the socket to the sandbox's user. Used when the proxy runs
+    as root in its own container (deploy/sandbox/) and the sandbox runs as SANDBOX_UID; on a
+    host, proxy and sandbox are the same user and this stays None.
+    """
+    # The parent directory is what the sandbox container mounts (deploy/sandbox/), so it must
+    # exist; 0700, like the socket itself, is for the proxy's user only.
+    listen.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _check_listen_dir(listen.parent)
     with contextlib.suppress(FileNotFoundError):
         listen.unlink()  # a stale socket from a previous run
     proxy = SocketProxy(policy, upstream)
@@ -314,7 +354,18 @@ async def serve(listen: Path, upstream: str, policy: DockerApiPolicy) -> asyncio
         )
     finally:
         os.umask(old_umask)
+    if socket_owner is not None:
+        os.chown(listen, *socket_owner)  # still 0600: only that user can connect
     return server
+
+
+def _owner(value: str) -> tuple[int, int]:
+    """`UID:GID` (or `UID`, gid = uid) for --socket-owner."""
+    uid, _, gid = value.partition(":")
+    try:
+        return int(uid), int(gid or uid)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected UID:GID, got {value!r}") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -323,12 +374,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--listen", type=Path, required=True, help="unix socket path to create")
     p.add_argument("--upstream", default=DEFAULT_UPSTREAM, help="the real Docker socket")
+    p.add_argument(
+        "--socket-owner",
+        type=_owner,
+        default=None,
+        help="UID:GID to chown the socket to (the sandbox's user, when the proxy runs as root)",
+    )
     args = p.parse_args(argv)
     configure_logging("INFO")
     policy = DockerApiPolicy(load_policy())
 
     async def run() -> None:
-        server = await serve(args.listen, args.upstream, policy)
+        server = await serve(args.listen, args.upstream, policy, args.socket_owner)
         log.info(
             "socket proxy listening", extra={"listen": str(args.listen), "upstream": args.upstream}
         )

@@ -241,6 +241,15 @@ Skills (`id`, `name`, `description`, `tags` are all required in v1.0):
 | `diagnose` | run one read-only diagnostic command | no |
 | `remediate` | run one catalog action that changes the target | **yes** |
 
+The `diagnose` skill's tags include `isolation:<mode>`: how this executor isolates diagnostics
+(`CommandRunner.isolation`).
+- `sandbox`: in the sandbox container, behind the socket proxy.
+- `proxy`: executor subprocesses, with Docker through the proxy.
+- `none`: executor subprocesses on the real socket (dev only).
+
+The eval harness reads it from the card and records it as `diagnostics_isolation` in every
+episode's config.
+
 Auth: Cloud Run calls with a Google-signed ID token for `diagnoser-sa` in `Authorization: Bearer …`
 (A2A carries no credentials inside messages). The executor verifies the token's audience and
 service-account email, and rejects a missing or unsupported `A2A-Version`, before reading the payload.
@@ -359,9 +368,30 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   the daemon. One request per connection (`Connection: close`, the client's `Upgrade` dropped; any
   further client bytes are discarded), so nothing can be smuggled behind an allowed request. A
   bare CR or LF in the request head is a 400. A client that disconnects closes the upstream stream.
-  **[open]:** the sandbox *container* (diagnostics as a user with no access to the real socket, and
-  the target's config mounted read-only) isn't built yet. Today the env (`DOCKER_HOST`) and the
-  validator (no docker global flags) keep diagnostics on the proxy.
+
+  **Sandbox container** (`deploy/sandbox/`, `DIAGNOSE_SANDBOX=ir-sandbox`): with it set, a validated
+  argv runs *inside* the container as `docker exec --workdir /target ir-sandbox timeout -s KILL
+  <t+2> <argv>`. The executor's timeout still applies; the inner `timeout` kills the process inside
+  too. The container:
+  - runs as the executor's uid, with a read-only root filesystem, `cap_drop: ALL`,
+    `no-new-privileges`, and pid and memory limits;
+  - runs an init as PID 1 (`init: true`), which reaps each exec's leftover processes. Without it,
+    busybox `timeout`'s watchdogs pile up as zombies until `pids_limit` refuses new execs
+    (`procReady not received`, found on WSL2, 2026-11-30); `tests/test_sandbox_docker.py` checks it;
+  - has only two mounts: the `proxy-socket` named volume, read-only (its `DOCKER_HOST`,
+    `unix:///run/ir/docker.sock`), and `target/runtime/` read-only. The real socket is never
+    mounted, and neither is `known-good/`;
+  - uses the host network, so the allowlisted health URL means the same inside (DECISIONS 2026-11-29).
+
+  **Proxy container** (`ir-proxy`, same compose file, `deploy/sandbox/proxy.Dockerfile`): the socket
+  proxy runs next to the sandbox, not on the host, because a host socket isn't connectable from
+  Docker Desktop's VM on macOS (DECISIONS 2026-11-30). It mounts the real `/var/run/docker.sock`
+  (read-only mount) and `proxy-socket`; runs as root with every capability dropped except CHOWN, a
+  read-only root filesystem and no network; and chowns its 0600 socket to `SANDBOX_UID:SANDBOX_GID`
+  (`--socket-owner`). The proxy refuses a socket directory not owned by its own user or writable by
+  group/others. **Startup check:** with `DIAGNOSE_SANDBOX` set, the executor runs `docker version`
+  inside the sandbox (`CommandRunner.check_sandbox`) and exits with status 2 if that can't reach the
+  daemon, so it never advertises `isolation:sandbox` with a broken sandbox.
 - validated by `security.CommandValidator.check(argv)` (`src/security/allowlist.py`): default-deny
   grammar per binary in code, allowed values (containers, URLs, files, limits) in
   `src/security/allowlist.yaml`. A refusal returns `rule_id` + a reason written for the LLM to read
@@ -608,6 +638,8 @@ repeat_of: null           # set to another fault id for memory-ablation pairs
 - `config` (0.5: values may be floats): the ablation switches (`memory`, `max_hypotheses`, and for
   agents with memory `memory_scope` = `repeat` (default: empty memory per repeat) or `run`), plus for LLM runs `llm_model`,
   `llm_base_url`, `price_in_per_mtok`, `price_out_per_mtok`.
+- `config` also holds, for the diagnoser agents, `diagnostics_isolation` (`sandbox` | `proxy` |
+  `none` | `unknown`), read from the executor's Agent Card. The harness warns when it isn't `sandbox`.
 - Episodes whose reset or inject failed, or whose fault didn't take (each `inject.sh` ends with a
   `confirm` of its own fault, and the oracle must fail), are written to `invalid.jsonl` and excluded.
 

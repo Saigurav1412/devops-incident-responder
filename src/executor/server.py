@@ -286,11 +286,22 @@ class IncidentAgentExecutor(AgentExecutor):
 # ---------------------------------------------------------------------------------------------
 
 
+ISOLATION_TAG = (
+    "isolation:"  # + sandbox | proxy | none, on the diagnose skill (CommandRunner.isolation)
+)
+
+
 def build_agent_card(
-    url: str, diagnose_summary: str, remediate_summary: str, version: str = "0.1.0"
+    url: str,
+    diagnose_summary: str,
+    remediate_summary: str,
+    version: str = "0.1.0",
+    isolation: str = "none",
 ) -> AgentCard:
     """INTERFACES §2.1. The skill descriptions ARE the policy summaries, so the diagnoser can build
-    its prompt from the card it already fetches, and the prompt always matches what's enforced."""
+    its prompt from the card it already fetches, and the prompt always matches what's enforced.
+    The diagnose skill's `isolation:<mode>` tag says how diagnostics are isolated, so the eval
+    harness can record it with every result (it reads the same card)."""
     return AgentCard(
         name="incident-executor",
         version=version,
@@ -318,7 +329,7 @@ def build_agent_card(
                 id="diagnose",
                 name="diagnose",
                 description=diagnose_summary,
-                tags=["diagnostics", "read-only"],
+                tags=["diagnostics", "read-only", f"{ISOLATION_TAG}{isolation}"],
                 input_modes=["application/json"],
                 output_modes=["application/json"],
             ),
@@ -341,7 +352,9 @@ def create_app(
     url: str,
     diagnose_summary: str,
 ) -> Starlette:
-    card = build_agent_card(url, diagnose_summary, remediator.summary())
+    # A minimal test runner has no `isolation`: it isolates nothing, so "none" is honest.
+    isolation = getattr(runner, "isolation", "none")
+    card = build_agent_card(url, diagnose_summary, remediator.summary(), isolation=isolation)
     handler = DefaultRequestHandler(
         IncidentAgentExecutor(runner, remediator), InMemoryTaskStore(), card
     )
