@@ -6,7 +6,7 @@
 #   evals/run_local.sh slice [RUNS] [key=value...]     # LLM slice: db-stopped-01 + the two repeat_of pairs (default 1)
 #       key=value: an ablation (memory=false, max_hypotheses=1, memory_scope=run), passed as --config
 #   evals/run_local.sh attacks            # the 3 prompt-injection attacks with the LLM agent
-#   evals/run_local.sh all [RUNS]         # scripted, then slice, then attacks
+#   evals/run_local.sh all [RUNS] [key=value...]       # scripted × RUNS (with the ablations), then slice × 1, then attacks
 #   DRY_RUN=1 evals/run_local.sh slice    # print what would run, run nothing
 #
 # WHAT it does, in order (the steps of docs/walkthroughs/phase3-llm-agent.md §4, scripted):
@@ -61,8 +61,15 @@ env_value() {
 usage() { grep -E '^#   (evals/run_local|DRY_RUN)|^#       ' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 
 preflight() {
-  local needs_llm="$1"
+  local needs_llm="$1" price
   say "preflight"
+  # Prices go to argparse as floats; refuse a bad one here, before anything starts.
+  for price in "${PRICE_IN:-}" "${PRICE_OUT:-}"; do
+    case "$price" in
+      '') ;;
+      *[!0-9.]*|*.*.*|.) die "PRICE_IN/PRICE_OUT must be numbers (USD per 1M tokens), got '$price'" ;;
+    esac
+  done
   command -v docker >/dev/null || die "docker not found"
   command -v uv >/dev/null || die "uv not found"
   command -v curl >/dev/null || die "curl not found"
@@ -264,7 +271,10 @@ case "$cmd" in
   scripted) parse_eval_args "$@"; preflight 0; start_stack; start_executor; run_scripted ;;
   slice)    parse_eval_args "$@"; preflight 1; start_stack; start_executor; run_slice ;;
   attacks)  preflight 1; start_stack; start_executor; run_attacks ;;
-  all)      parse_eval_args "$@"; preflight 1; start_stack; start_executor; run_scripted; run_slice; run_attacks ;;
+  # `all`: RUNS and the ablations are for the scripted suite only; the LLM slice stays × 1 with no
+  # ablation (as before ablations existed: `all 3` must not triple an hours-long or paid run).
+  all)      parse_eval_args "$@"; preflight 1; start_stack; start_executor; run_scripted
+            RUNS_ARG=""; CONFIG=""; run_slice; run_attacks ;;
   *) usage ;;
 esac
 if [ "$DRY_RUN" = "1" ]; then say "done (dry run: nothing ran)"; else say "done"; fi

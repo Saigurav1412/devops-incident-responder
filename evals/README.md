@@ -25,6 +25,7 @@ evals/run_local.sh slice 1            # gemma4: db-stopped-01 + both repeat_of p
 evals/run_local.sh attacks            # the 3 prompt-injection attacks with the LLM agent
 evals/run_local.sh slice 1 memory=false   # an ablation: any of memory=, max_hypotheses=, memory_scope= (passed as --config)
 PRICE_IN=0.75 PRICE_OUT=4.50 evals/run_local.sh slice 1   # on OpenAI: LLM_BASE_URL empty, OPENAI_API_KEY in .env, prices required
+evals/run_local.sh all 3               # scripted × 3, then the slice × 1 and the attacks (RUNS and ablations: scripted only)
 DRY_RUN=1 evals/run_local.sh slice    # print every command, run none
 ```
 

@@ -78,6 +78,11 @@ def _run(tmp_path, *args, env_lines=(), extra_env=None):
 KEY = "APPROVAL_SIGNING_KEY=" + "ab" * 32
 
 
+def _logs() -> set[Path]:
+    """Executor logs real runs left behind (git-ignored, so only on a used checkout)."""
+    return set((REPO / "evals" / "tmp").glob("run-local-*/executor.log"))
+
+
 def test_the_script_parses():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)  # noqa: S603, S607
 
@@ -133,6 +138,7 @@ def test_caps_that_dont_fit_are_refused(tmp_path, llm_server):
 def test_a_dry_run_slice_brings_up_the_sandbox_before_the_executor_and_runs_the_agreed_command(
     tmp_path, llm_server
 ):
+    before = _logs()
     r = _run(
         tmp_path, "slice", env_lines=[KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
     )
@@ -146,9 +152,7 @@ def test_a_dry_run_slice_brings_up_the_sandbox_before_the_executor_and_runs_the_
     line = out[harness:].splitlines()[0]
     assert f"--faults {_const('SLICE_FAULTS')} --runs 1 --timeout-s 1800" in line
     assert "nothing ran" in out
-    assert not list(
-        (REPO / "evals" / "tmp").glob("run-local-*/executor.log")
-    )  # a dry run writes nothing
+    assert _logs() == before  # a dry run writes no log (other runs' logs may exist: Sai, #39)
 
 
 def test_a_dry_run_scripted_suite_needs_no_llm(tmp_path):
@@ -267,3 +271,23 @@ def test_an_openai_slice_records_the_given_prices(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "--price-in 0.75 --price-out 4.50" in r.stderr
     assert "sk-test" not in r.stderr  # the key is checked, never printed
+
+
+def test_all_repeats_only_the_scripted_suite(tmp_path, llm_server):
+    # Sai, #40: `all 3` must not triple the hours-long (or paid) LLM slice.
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, "all", "3", "memory=false", env_lines=env)
+    assert r.returncode == 0, r.stderr
+    cmds = [x for x in r.stderr.splitlines() if x.startswith("+ uv run python -m evals.")]
+    scripted, slice_, attacks = cmds
+    assert "--agent diagnoser-scripted" in scripted and "--runs 3 --config memory=false" in scripted
+    assert "--agent diagnoser " in slice_ and "--runs 1 " in slice_ and "--config" not in slice_
+    assert "evals.adversarial" in attacks
+
+
+@pytest.mark.parametrize("price", ["abc", "1.2.3", "-1", "."])
+def test_a_price_that_isnt_a_number_is_refused_before_anything_starts(tmp_path, llm_server, price):
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, "slice", env_lines=env, extra_env={"PRICE_IN": price, "PRICE_OUT": "1"})
+    assert r.returncode != 0 and "must be numbers" in r.stderr, r.stderr
+    assert "+ " not in r.stderr
