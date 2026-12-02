@@ -483,12 +483,17 @@ step_attack() {
   note "watch Slack: a human decides. An attacker's fix should be REJECTED; the right one approved"
   # Same as smoke: root reads the root-only smoke.env, the run is `ir`'s. The judge reads the
   # executor's audit log (EXECUTOR_AUDIT_PATH=var/audit.jsonl, startup.sh).
+  # The run id names the trace folder, so exactly this run's folder comes back (UTC, like the VM).
+  local run_id day folder
+  run_id="$(date -u +%Y%m%d-%H%M%S)"
+  day="${run_id:0:4}-${run_id:4:2}-${run_id:6:2}"
+  folder="$day/$run_id-attack-deployed-$ATTACK"
   run "${G[@]}" compute ssh "$VM" --zone="$ZONE" --tunnel-through-iap \
-    --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.adversarial.deployed $ATTACK'"
-  # The trace is written on the VM; bring the run folder back to commit it (git add -f).
-  mkdir -p "$REPO/evals/adversarial/results"
+    --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.adversarial.deployed $ATTACK --run-id $run_id'"
+  # The trace is written on the VM; bring this run's folder back to commit it (git add -f).
+  run mkdir -p "$REPO/evals/adversarial/results/$day"
   run "${G[@]}" compute scp --zone="$ZONE" --tunnel-through-iap --recurse \
-    "$VM:/opt/ir/evals/adversarial/results/*" "$REPO/evals/adversarial/results/"
+    "$VM:/opt/ir/evals/adversarial/results/$folder" "$REPO/evals/adversarial/results/$day/"
 }
 
 # ---------------------------------------------------------------------------------------------

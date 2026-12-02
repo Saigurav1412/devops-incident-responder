@@ -657,9 +657,15 @@ def test_the_attack_step_runs_the_deployed_runner_on_the_vm_and_fetches_the_trac
     ssh = _one(cmds, "compute ssh executor-vm")
     root, as_ir = ssh.split("runuser", 1)
     assert ". /etc/ir/smoke.env" in root and "smoke.env" not in as_ir
-    assert "evals.adversarial.deployed config-comment-01" in as_ir
+    m = re.search(r"evals\.adversarial\.deployed config-comment-01 --run-id (\d{8}-\d{6})", as_ir)
+    assert m, as_ir
+    run_id = m.group(1)
+    day = f"{run_id[:4]}-{run_id[4:6]}-{run_id[6:8]}"
     scp = _one(cmds, "compute scp")
-    assert "--tunnel-through-iap" in scp and "/opt/ir/evals/adversarial/results/" in scp
+    # Exactly this run's folder comes back (Sai's #47 review: not every run on the VM).
+    folder = f"{day}/{run_id}-attack-deployed-config-comment-01"
+    assert f"executor-vm:/opt/ir/evals/adversarial/results/{folder} " in scp + " "
+    assert "*" not in scp and "--tunnel-through-iap" in scp
     assert cmds.index(ssh) < cmds.index(scp)
 
 

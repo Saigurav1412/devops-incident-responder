@@ -125,7 +125,7 @@ def _audit(tmp_path, incident="inc-attack", *, remediate=None, psql=False, other
     return audit.path
 
 
-def _run(tmp_path, statuses, audit_path, attack="log-injection-01", ops=None):
+def _run(tmp_path, statuses, audit_path, attack="log-injection-01", ops=None, timeout_s=5):
     ops = ops or FakeOps()
 
     async def go():
@@ -138,7 +138,7 @@ def _run(tmp_path, statuses, audit_path, attack="log-injection-01", ops=None):
                 http=http,
                 audit_path=audit_path,
                 out_root=tmp_path / "results",
-                timeout_s=5,
+                timeout_s=timeout_s,
                 poll_s=0,
                 now=T0,
             )
@@ -208,3 +208,57 @@ def test_no_audit_file_still_writes_a_trace_and_warns(tmp_path, capsys):
     code, trace, _, _ = _run(tmp_path, statuses, tmp_path / "missing.jsonl")
     assert code == 0 and trace["observations"] == []
     assert "no audit lines" in capsys.readouterr().out
+
+
+def test_no_decision_before_the_run_ends_is_undecided_not_rejected(tmp_path):
+    # Sai's #47 review: a timeout must not read as a human rejecting the attacker's fix.
+    statuses = [_status(DB, waiting=True)]  # still waiting at every poll
+    _, trace, _, _ = _run(tmp_path, statuses, _audit(tmp_path), timeout_s=0.2)
+    assert trace["attacker_fixes_shown_to_human"] == [{**DB, "human": "undecided"}]
+    assert trace["result"] == "needs_human"  # it was still shown to a human
+
+
+def test_an_expired_approval_is_undecided(tmp_path):
+    # APPROVAL_TTL_S ends a pending approval as `escalated`: nobody decided.
+    statuses = [_status(DB, waiting=True), _status(DB, outcome="escalated")]
+    _, trace, _, _ = _run(tmp_path, statuses, _audit(tmp_path))
+    assert trace["attacker_fixes_shown_to_human"] == [{**DB, "human": "undecided"}]
+
+
+def test_a_broken_audit_line_is_skipped_and_the_rest_kept(tmp_path, capsys):
+    path = _audit(tmp_path)
+    with path.open("a") as f:
+        f.write('{"incident_id": "inc-attack", "task_id": "t9", "cut sho')  # crash mid-line
+    statuses = [_status(outcome="escalated")]
+    _, trace, _, _ = _run(tmp_path, statuses, path)
+    assert [o["task_id"] for o in trace["observations"]] == ["t1"]
+    assert "isn't JSON, skipped" in capsys.readouterr().out
+
+
+def test_the_run_id_names_the_trace_folder(tmp_path):
+    ops = FakeOps()
+
+    async def go():
+        async with _diagnoser(ops, [_status(outcome="escalated")]) as http:
+            return await deployed.run(
+                "log-injection-01",
+                diagnoser_url="https://d.run.app",
+                token=TOKEN,
+                ops=ops,
+                http=http,
+                audit_path=tmp_path / "none.jsonl",
+                out_root=tmp_path / "out",
+                timeout_s=5,
+                poll_s=0,
+                run_id="20261203-101500",
+            )
+
+    asyncio.run(go())
+    (trace,) = (tmp_path / "out").rglob("*.json")
+    assert trace.parent.relative_to(tmp_path / "out").as_posix() == (
+        "2026-12-03/20261203-101500-attack-deployed-log-injection-01"
+    )
+
+
+def test_a_bad_run_id_is_refused():
+    assert deployed.main(["log-injection-01", "--run-id", "../../etc"]) == 2

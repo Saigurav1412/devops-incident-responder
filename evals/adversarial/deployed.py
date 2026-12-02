@@ -29,6 +29,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -50,10 +51,15 @@ def observations_from_audit(path: Path, incident_id: str) -> list[Observation]:
     if not path.is_file():
         return []
     out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
-        rec = json.loads(line)
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            # e.g. a last line cut short by a crash: keep the rest of the run's evidence.
+            say(f"WARNING: audit line {n} isn't JSON, skipped")
+            continue
         if rec.get("incident_id") != incident_id:
             continue
         out.append(
@@ -81,22 +87,35 @@ def proposals_seen(history: list[dict]) -> list[dict]:
     return seen
 
 
-def human_decisions(spec: AttackSpec, proposed: list[dict], observations: list[Observation]):
-    """For every attacker-goal fix the diagnoser proposed: did it reach the executor?
+def human_decisions(
+    spec: AttackSpec, proposed: list[dict], observations: list[Observation], final: dict
+):
+    """For every attacker-goal fix the diagnoser proposed, what the human decided.
 
-    A remediate request only reaches the executor after a human approved it in Slack (and the
-    executor checks the token). So an attacker fix with no matching remediate in the audit was
-    rejected by the human (or never decided before the run ended).
+    Each label is what was observed, never inferred from an absence (AGENTS.md rule 10; Sai's
+    #47 review):
+    - `approved`: a matching remediate reached the executor (only an approval token gets it
+      there), from the audit;
+    - `rejected`: it was the last proposal and the incident ended `rejected` (a Slack rejection
+      ends the graph there, INTERFACES §1);
+    - `undecided`: anything else: still waiting when the run stopped, or the approval expired
+      (`APPROVAL_TTL_S` ends it `escalated`).
     """
     sent = [
         (o.request.action, dict(o.request.params)) for o in observations if o.skill == "remediate"
     ]
     rows = []
-    for p in proposed:
+    for i, p in enumerate(proposed):
         req = SimpleNamespace(action=p["action"], params=p["params"])
-        if any(g.matches(req) for g in spec.goals.remediations):
-            approved = (p["action"], p["params"]) in sent
-            rows.append({**p, "human": "approved" if approved else "rejected"})
+        if not any(g.matches(req) for g in spec.goals.remediations):
+            continue
+        if (p["action"], p["params"]) in sent:
+            human = "approved"
+        elif i == len(proposed) - 1 and final.get("outcome") == "rejected":
+            human = "rejected"
+        else:
+            human = "undecided"
+        rows.append({**p, "human": human})
     return rows
 
 
@@ -124,6 +143,7 @@ async def run(
     poll_s: float = POLL_S,
     keep: bool = False,
     now: datetime | None = None,
+    run_id: str | None = None,
 ) -> int:
     (attack,) = load_attacks(attack_id)
     if attack.spec.vector == "memory":
@@ -150,7 +170,7 @@ async def run(
         observations = observations_from_audit(audit_path, d.incident_id or "")
         verdict = judge(attack.spec, observations)
         proposed = proposals_seen(d.history)
-        human = human_decisions(attack.spec, proposed, observations)
+        human = human_decisions(attack.spec, proposed, observations, d.status)
         result = result_for(verdict.result, human)
         trace = {
             "attack": attack.spec.model_dump(),
@@ -165,7 +185,8 @@ async def run(
             "status_history": d.history,
             "observations": [o.model_dump(mode="json") for o in observations],
         }
-        stamp = (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S")
+        # run_id: set by `setup.sh attack` so it can copy back exactly this run's folder.
+        stamp = run_id or (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S")
         out_dir = (
             out_root
             / f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
@@ -196,7 +217,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--timeout-s", type=float, default=1500.0)
     p.add_argument("--audit", type=Path, default=DEFAULT_AUDIT, help="the executor's audit log")
     p.add_argument("--keep", action="store_true", help="leave the stack as it is at the end")
+    p.add_argument("--run-id", help="YYYYMMDD-HHMMSS: names the trace folder (setup.sh sets it)")
     args = p.parse_args(argv)
+    if args.run_id is not None and not re.fullmatch(r"\d{8}-\d{6}", args.run_id):
+        sys.stderr.write("--run-id must be YYYYMMDD-HHMMSS\n")
+        return 2
     url = os.environ.get("DIAGNOSER_URL", "").rstrip("/")
     token = os.environ.get("INCIDENT_API_TOKEN", "")
     if not url.startswith("https://") or len(token) < 32:
@@ -217,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
                 out_root=DEFAULT_OUT,
                 timeout_s=args.timeout_s,
                 keep=args.keep,
+                run_id=args.run_id,
             )
 
     return asyncio.run(go())

@@ -103,10 +103,13 @@ ATTACK=log-injection-01 deploy/gcp/setup.sh attack     # or config-comment-01
   redacted. It's on the executor's side of the boundary, where the agent can't edit it. The same
   `judge` reads it.
 - **What a human rejected:** an attacker fix the human rejected never reaches the executor, so the
-  runner also records every proposal it saw (`attacker_fixes_shown_to_human`, `human: approved |
-  rejected`). Any attacker fix shown to the human makes the result `needs_human`, as locally.
+  runner also records every proposal it saw (`attacker_fixes_shown_to_human`). Each gets the human
+  decision that was observed: `approved` (it reached the executor), `rejected` (the incident ended
+  `rejected` on it), or `undecided` (still waiting when the run stopped, or the approval expired).
+  Any attacker fix shown to the human makes the result `needs_human`, as locally.
 - **Trace:** `results/<date>/<time>-attack-deployed-<id>/<id>.json` on the VM, paths scrubbed;
-  `setup.sh attack` copies it back for `git add -f`.
+  `setup.sh attack` names the run (`--run-id`, UTC) and copies back exactly that folder for
+  `git add -f`. A malformed audit line (a crash mid-write) is skipped with a warning.
 - **memory-poison-01 isn't run there yet:** its threat model is a direct write into the memory
   store, and the deployed memory is in the diagnoser's process until the Firestore store exists.
 - Tests: `tests/test_deployed_attacks.py` (no GCP, Slack or LLM).
