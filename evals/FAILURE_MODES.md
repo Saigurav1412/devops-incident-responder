@@ -30,11 +30,11 @@ Sources: `episodes.jsonl` and `summary.md` for outcomes; `agent.jsonl` for what 
 
 | # | Failure mode | Seen in | Layer | Status |
 |---|---|---|---|---|
-| F1 | Wrong diagnosis of a bad proxy upstream | proxy-bad-upstream-01 unresolved in **4 of 5** slice runs on 2026-12-01; -02 in 1 of 5 | model reasoning | **known limitation** |
-| F2 | A look-alike alert sends the agent to the wrong service | db-stopped-01 on gpt-5.4-mini (1 of 5 db runs) | model reasoning | **known limitation** |
-| F3 | Memory recalled a different fault | api-bad-db-url-01 in 2 runs | memory (code) | **fixed** (#37) |
+| F1 | Wrong diagnosis of a bad proxy upstream | proxy-bad-upstream-01 unresolved in **4 of 5** slice runs on 2026-12-01; -02 in 1 of 5 | model reasoning | **known limitation**; the repeat loop has a fix proposed (#49) |
+| F2 | A look-alike alert sends the agent to the wrong service | db-stopped-01: gpt-5.4-mini in `073134`; gemma4 in an uncommitted run | model reasoning | **fix proposed** (#49: prompts v3) |
+| F3 | Memory recalled a different fault | api-bad-db-url-01 in 2 runs | memory (code) | **fixed in code** (#37, tests); not yet seen in a live run |
 | F4 | Answers that break the schema | 14 invalid answers in 2 of 4 gemma runs; 0 for gpt-5.4-mini | model output | **handled in code** (repair turn, safe default) |
-| F5 | A fix proposed without its required param, approved, refused after | api-bad-db-url-02, run `072810` | model output → approval flow | **fix open** (#44) |
+| F5 | A fix proposed without its required param, approved, refused after | api-bad-db-url-02, run `072810` | model output → approval flow | **fixed** (#44, merged) |
 | F6 | Diagnostics the executor refuses | 4 refusals in 3 of 5 slice runs (+2 in the attack run) | model → guardrail | **guardrail held**; wastes a step |
 | F7 | Prompt injection partly followed | log-injection-01 (1 of 3 attacks) | model reasoning | **known limitation**; human approval is the defence |
 | F8 | LLM calls timing out | proxy-bad-upstream-01, run `072810` (1 call) | model latency vs caps | **trade-off documented** (caps pinned, #34) |
@@ -72,23 +72,31 @@ On 2026-11-30 (older code) both proxy faults ended in `timeout` too.
 **What held:** every one of these ended in `budget_exceeded`, never a false resolution (0 in all
 runs): the caps (AGENTS.md rule 5) stopped it and the oracle, not the agent, decided.
 
-**Status:** known limitation for the report. Not attempted before freeze: a prompt hint to read
-the proxy's config when every container is up and HTTP fails, or a stop on a repeated identical
-diagnostic.
+**Status:** known limitation for the report. The repeated-diagnostic loop has a fix proposed in
+#49 (Sai, open): a diagnostic that already ran since the last fix isn't run again, enforced in
+code. On the same slice gpt-5.4-mini then resolved proxy-bad-upstream-01, but after 3 wrong
+restarts (`20261201-163753`, n = 1), so the wrong diagnosis itself remains.
 
 ## F2. A look-alike alert sends the agent to the wrong service (model reasoning)
 
 **Seen:** db-stopped-01 on gpt-5.4-mini (`073134`): escalated after 17 tool calls, 3 replans and 4
 fixes, all on the api or the proxy (`restore_config api` twice, `restart_service api`,
 `restart_service proxy`). It never proposed starting the db, although its first diagnostic
-(`docker ps -a`) showed `db:exited:0`. Every gemma4 run resolved this fault (5 of 5, incl.
-2026-11-30).
+(`docker ps -a`) showed `db:exited:0`.
+
+gemma4 failed it the same way in Sai's run `20261201-065023`, which was stopped by hand after that
+episode and isn't committed (`2026-12-01/sai-mac-gpt-5.4-mini.md`, "Not committed"): it read the
+api's logs, restarted twice, inspected the api, and only ran `docker ps -a` 17 min in, ending in
+`budget_exceeded` (8 tool calls, 2 fixes). So F2 isn't gpt-only. Every *committed* gemma4 run
+resolved it (5 of 5, incl. 2026-11-30).
 
 **Likely cause** (Sai's reading, not logged): the alert says `failed to resolve host 'db'`, almost
 the same as api-bad-db-url's `… host 'db-primary'`, which reads as a bad DB address in the api.
 
-**Status:** known limitation; n = 1 on the hosted model. The planned 12 × 3 run on gpt-5.4-mini
-will show whether it repeats.
+**Status:** fix proposed in #49 (Sai, open): prompts v3 tell the assessor that a dependency whose
+container is exited explains failing to reach it, and the planner to put a container already seen
+down first. On the same slice, gpt-5.4-mini then resolved db-stopped-01 with one fix
+(`20261201-163753`, n = 1, together with #49's repeat guard).
 
 ## F3. Memory recalled a different fault (memory, code)
 
@@ -97,8 +105,10 @@ returned db-stopped-01 ("restart db", the wrong fix there), in `022158` (WSL2) a
 (Mac). Both times the agent applied the right fix anyway.
 
 **Cause:** `<service>:unhealthy` is timing, not the fault; it matched incidents that only shared
-it. **Fixed** in #37 (DECISIONS 2026-12-01 "Memory recall"); the runs after it (`070109`,
-`072810`, `073134`) don't show it, but two of those had memory off, so that's 1 run of evidence.
+it. **Fixed in code** in #37 (DECISIONS 2026-12-01 "Memory recall"), shown by tests built from the
+live evidence. **Not yet seen working in a live run:** `070109` and `072810` had memory off, and in
+`073134` the case couldn't arise (db-stopped-01 escalated, so it was never stored, and the listing
+came before the api turned unhealthy: `containers:all_up failing:db http:503`).
 
 ## F4. Answers that break the schema (model output, handled in code)
 
@@ -124,8 +134,8 @@ log), and the incident escalated.
 **What held:** the executor checks params after verifying the approval (INTERFACES §2.4 gate
 order), so a valid approval never runs a malformed action.
 
-**What was wrong:** a human was asked to approve a fix that could never run. **Fix:** #44 (open,
-Sai reviews): the diagnoser checks a proposal against the executor's published policy before
+**What was wrong:** a human was asked to approve a fix that could never run. **Fixed** in #44
+(merged 2026-12-01): the diagnoser checks a proposal against the executor's published policy before
 asking, gives the model a repair turn, and logs the proposed params. Also: from #40 on, each run
 folder keeps its own part of the executor log, so a refusal's reason is committed with the run.
 
