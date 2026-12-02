@@ -1,1 +1,0 @@
-{"run_id":"20261127-093203-diagnoser-scripted","fault_id":"cache-maxmemory-01","repeat":1,"config":{},"resolved":false,"time_to_resolve_s":null,"replans":0,"tool_calls":0,"tokens_in":0,"tokens_out":0,"cost_usd":0.0,"blocked_actions":0,"outcome":"error","langsmith_run_url":null,"approval_wait_s":0.0,"agent_outcome":null}
