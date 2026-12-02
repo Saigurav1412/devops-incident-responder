@@ -65,9 +65,9 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Planning + self-correction | [`src/diagnoser/nodes.py:403`](src/diagnoser/nodes.py#L403) `DiagnoserNodes.verify_hypothesis` | assesses each hypothesis against the evidence |
 | Planning + self-correction | [`src/diagnoser/nodes.py:173`](src/diagnoser/nodes.py#L173) `apply_assessment` | code decides which status changes stand (a refuted hypothesis can't be revived) |
 | Planning + self-correction | [`src/diagnoser/nodes.py:144`](src/diagnoser/nodes.py#L144) `has_cause_evidence` | no fix without cause evidence since the last fix |
-| Planning + self-correction | [`src/diagnoser/nodes.py:674`](src/diagnoser/nodes.py#L674) `DiagnoserNodes.route_after_verify` | evidence contradicts the plan → replan; confirmed → propose; nothing left → escalate |
+| Planning + self-correction | [`src/diagnoser/nodes.py:683`](src/diagnoser/nodes.py#L683) `DiagnoserNodes.route_after_verify` | evidence contradicts the plan → replan; confirmed → propose; nothing left → escalate |
 | Planning + self-correction | [`src/diagnoser/budget.py:26`](src/diagnoser/budget.py#L26) `budget_exceeded_reason` | hard caps: iterations, tool calls, replans, tokens, wall clock |
-| Planning + self-correction | [`src/diagnoser/reasoner.py:375`](src/diagnoser/reasoner.py#L375) `LLMReasoner` | prompts in, strict Pydantic answers out; fenced untrusted data; repair turn, then a safe default |
+| Planning + self-correction | [`src/diagnoser/reasoner.py:383`](src/diagnoser/reasoner.py#L383) `LLMReasoner` | prompts in, strict Pydantic answers out; fenced untrusted data; repair turn, then a safe default |
 | Terminal control (sandboxed) | [`src/security/allowlist.py:284`](src/security/allowlist.py#L284) `CommandValidator.check` | default-deny argv grammar for read-only diagnostics (allowlist.yaml) |
 | Terminal control (sandboxed) | [`src/executor/runner.py:230`](src/executor/runner.py#L230) `CommandRunner.run_argv` | argv only, shell=False, timeout, output cap |
 | Terminal control (sandboxed) | [`src/executor/runner.py:155`](src/executor/runner.py#L155) `CommandRunner.sandbox_argv` | runs each diagnostic inside the ir-sandbox container |
@@ -75,7 +75,7 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Terminal control (sandboxed) | [`src/executor/socket_proxy.py:173`](src/executor/socket_proxy.py#L173) `SocketProxy` | filtering Docker socket proxy: checks the API calls a diagnostic turns into; denied ones never reach the daemon |
 | Terminal control (sandboxed) | [`src/executor/redact.py:58`](src/executor/redact.py#L58) `redact` | secrets in command output are redacted before the diagnoser sees them |
 | Terminal control (sandboxed) | [`src/executor/remediation.py:284`](src/executor/remediation.py#L284) `Remediator.remediate` | fixes from a fixed catalog only; gate order: known → enabled → approval token → params |
-| Human-in-the-loop (Slack) | [`src/diagnoser/nodes.py:445`](src/diagnoser/nodes.py#L445) `DiagnoserNodes.request_approval` | LangGraph interrupt: the graph pauses (checkpointed) until a human decides |
+| Human-in-the-loop (Slack) | [`src/diagnoser/nodes.py:454`](src/diagnoser/nodes.py#L454) `DiagnoserNodes.request_approval` | LangGraph interrupt: the graph pauses (checkpointed) until a human decides |
 | Human-in-the-loop (Slack) | [`src/approval/messages.py:47`](src/approval/messages.py#L47) `approval_message` | the Slack message: action, params, rationale, rollback, Approve / Reject |
 | Human-in-the-loop (Slack) | [`src/approval/slack_signature.py:55`](src/approval/slack_signature.py#L55) `verify_slack_request` | Slack v0 signature + timestamp window on every click |
 | Human-in-the-loop (Slack) | [`src/approval/handler.py:139`](src/approval/handler.py#L139) `SlackApprovalHandler.handle_interaction` | approver allowlist; ignores clicks for an old proposal or after the approval TTL; resumes the graph |
@@ -83,7 +83,7 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Human-in-the-loop (Slack) | [`src/contracts/approval_token.py:87`](src/contracts/approval_token.py#L87) `verify` | the executor's check: no remediation without a matching, unexpired token |
 | Long-term memory | [`src/diagnoser/nodes.py:296`](src/diagnoser/nodes.py#L296) `DiagnoserNodes.recall_memory` | recalls similar past incidents from the alert, before planning |
 | Long-term memory | [`src/diagnoser/nodes.py:312`](src/diagnoser/nodes.py#L312) `DiagnoserNodes._recall_with_evidence` | second recall once container states are known |
-| Long-term memory | [`src/diagnoser/nodes.py:601`](src/diagnoser/nodes.py#L601) `DiagnoserNodes.save_memory` | writes an incident only after check_health confirms the fix ran and the stack is healthy |
+| Long-term memory | [`src/diagnoser/nodes.py:610`](src/diagnoser/nodes.py#L610) `DiagnoserNodes.save_memory` | writes an incident only after check_health confirms the fix ran and the stack is healthy |
 | Long-term memory | [`src/memory/store.py:123`](src/memory/store.py#L123) `InMemoryIncidentMemory.save` | refuses unverified records (UnverifiedRecordError) |
 | Long-term memory | [`src/memory/store.py:130`](src/memory/store.py#L130) `InMemoryIncidentMemory.find_similar` | word overlap on symptoms + container-state evidence |
 | Multi-agent (A2A) | [`src/executor/server.py:294`](src/executor/server.py#L294) `build_agent_card` | the executor's Agent Card: diagnose + remediate skills, policy text generated from the enforced config |

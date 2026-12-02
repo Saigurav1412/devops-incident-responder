@@ -367,3 +367,79 @@ def test_the_eval_harness_builds_the_same_reasoner_as_the_diagnoser(monkeypatch)
     assert harness._max_output_tokens == wired._max_output_tokens == 8192
     assert harness._max_hypotheses == wired._max_hypotheses == 2
     assert harness._limits == wired._limits
+
+
+# -- deployed mode: Google ID tokens to a remote executor (Cloud Run -> VM) -------------------
+
+
+def test_a_remote_executor_without_a_dev_token_is_the_deployed_mode():
+    problems = startup_problems(settings(executor_url="http://10.168.0.10:8080"), {})
+    assert not any(DEV_TOKEN_ENV in p or "executor" in p.lower() for p in problems), problems
+
+
+def test_a_local_executor_still_needs_the_dev_token():
+    problems = startup_problems(settings(), {})
+    assert any(DEV_TOKEN_ENV in p and "local executor" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    ("over", "audience"),
+    [
+        ({"executor_url": "http://10.168.0.10:8080"}, "http://10.168.0.10:8080"),
+        (
+            {"executor_url": "http://10.168.0.10:8080", "executor_audience": "ir-executor"},
+            "ir-executor",
+        ),
+    ],
+    ids=["audience-defaults-to-url", "explicit-audience"],
+)
+def test_the_id_token_audience_matches_what_the_executor_verifies(over, audience, monkeypatch):
+    # executor/__main__.py verifies `settings.executor_audience or settings.executor_url`.
+    from diagnoser import wiring
+
+    asked = []
+    monkeypatch.setattr(wiring, "_fetch_google_id_token", lambda aud: asked.append(aud) or "tok")
+    provider = wiring.executor_token_provider(settings(**over), {})
+    assert asyncio.run(provider()) == "tok" and asked == [audience]
+
+
+def test_the_dev_token_wins_when_set():
+    from diagnoser import wiring
+
+    provider = wiring.executor_token_provider(settings(), ENV)
+    assert asyncio.run(provider()) == DEV_TOKEN
+
+
+def test_id_tokens_are_reused_then_refreshed_before_they_expire():
+    from diagnoser.wiring import ID_TOKEN_REUSE_S, id_token_provider
+
+    now, fetched = [1000.0], []
+
+    def fetch(aud):
+        fetched.append(aud)
+        return f"tok{len(fetched)}"
+
+    provider = id_token_provider("aud", fetch=fetch, clock=lambda: now[0])
+
+    async def go():
+        first = await provider()
+        now[0] += ID_TOKEN_REUSE_S - 1
+        same = await provider()
+        now[0] += 2
+        fresh = await provider()
+        return first, same, fresh
+
+    assert asyncio.run(go()) == ("tok1", "tok1", "tok2")
+    assert ID_TOKEN_REUSE_S < 3600  # Google ID tokens live one hour
+
+
+def test_concurrent_calls_after_expiry_fetch_once():
+    from diagnoser.wiring import id_token_provider
+
+    fetched = []
+    provider = id_token_provider("aud", fetch=lambda a: fetched.append(a) or "t", clock=lambda: 5.0)
+
+    async def go():
+        return await asyncio.gather(*(provider() for _ in range(10)))
+
+    assert asyncio.run(go()) == ["t"] * 10 and len(fetched) == 1

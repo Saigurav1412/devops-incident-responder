@@ -23,15 +23,18 @@ evals/run_local.sh preflight          # checks only: docker, uv, .env key, the L
 evals/run_local.sh scripted 3         # full suite: diagnoser-scripted, 12 faults × 3 (no LLM)
 evals/run_local.sh slice 1            # gemma4: db-stopped-01 + both repeat_of pairs; pins MAX_WALL_CLOCK_S=1500 LLM_TIMEOUT_S=240 LLM_MAX_RETRIES=0, --timeout-s 1800
 evals/run_local.sh attacks            # the 3 prompt-injection attacks with the LLM agent
+evals/run_local.sh slice 1 memory=false   # an ablation: any of memory=, max_hypotheses=, memory_scope= (passed as --config)
+PRICE_IN=0.75 PRICE_OUT=4.50 evals/run_local.sh slice 1   # on OpenAI: LLM_BASE_URL empty, OPENAI_API_KEY in .env, prices required
+evals/run_local.sh all 3               # scripted × 3, then the slice × 1 and the attacks (RUNS and ablations: scripted only)
 DRY_RUN=1 evals/run_local.sh slice    # print every command, run none
 ```
 
 For LLM runs it pins the agent's time caps over `.env` and refuses if the worst case (the wall
 clock plus one LLM call with its retries) doesn't fit inside `--timeout-s`; every LLM result records
 the caps it ran with. It refuses before starting anything if `.env` has no `APPROVAL_SIGNING_KEY`, if `LLM_MODEL` is
-missing or the LLM server doesn't list it, or if `LLM_BASE_URL` is empty (hosted OpenAI: on hold
-until the account is decided; `ALLOW_HOSTED=1` overrides). `.env` is read as data, never sourced.
-Logs go to `evals/tmp/run-local-<time>/` (git-ignored). Tests: `tests/test_run_local.py`.
+missing or the LLM server doesn't list it, or, with `LLM_BASE_URL` empty (OpenAI), if `OPENAI_API_KEY` or
+`PRICE_IN`/`PRICE_OUT` is missing. Unknown ablation keys and bad arguments are refused first. `.env` is read as data, never sourced.
+Logs go to `evals/tmp/run-local-<time>/` (git-ignored); each run's own part of the executor log is also copied into its run folder as `executor.log` (below). Tests: `tests/test_run_local.py`, `tests/test_keep_log.py`.
 
 Each run writes `evals/results/<date>/<run_id>/`:
 
@@ -42,6 +45,7 @@ Each run writes `evals/results/<date>/<run_id>/`:
 | `summary.json` | overall + per-fault numbers (`evals/metrics.py`), each rate with its n |
 | `summary.md` | the same as a table, ready for the report |
 | `agent.jsonl` | the agent's own INFO/WARNING log lines (`diagnoser`, `approval`, `memory` loggers): memory recalls and their ids, hypotheses assessed, confirms the guard ignored, LLM replies cut off. The evidence behind a number; no tokens or keys are logged |
+| `executor.log` | with `evals/run_local.sh` only: the executor's lines for this run (`evals/keep_log.py`), e.g. `remediation rejected` with its `rule_id` and `reason`, the evidence when an agent escalates on a refused fix. Paths shown as `<repo>`/`~`, approval-token-shaped strings redacted |
 
 `evals/results/*/*/` is gitignored; commit a run's folder deliberately (`git add -f`) when it's the
 one you report on, so every number in the report points at its raw data.
