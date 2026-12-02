@@ -28,7 +28,7 @@ Goal: both of you can work in parallel for four days without blocking each other
 - [x] `AGENTS.md` + `CLAUDE.md` (one-line import) committed
 - [x] `docs/INTERFACES.md` reviewed and agreed by both; the Pydantic models in `src/contracts/` written from it (#1, #2, approved by Sai; kept in step since, `tests/test_contracts.py`)
 - [x] GitHub Actions: `uv sync && pytest` on every PR (`.github/workflows/ci.yml`: on `pull_request` and pushes to `main`; also ruff and shellcheck)
-- [ ] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed.
+- [ ] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed. → **scripted, not yet run** (2026-12-01): Sai's project (DECISIONS), `deploy/gcp/setup.sh` does all of it plus Secret Manager, NAT, firewall and the VM; `docs/walkthroughs/gcp-deploy.md`
 - [ ] Hello-world Cloud Run service deployed (proves the deploy path on day 1)
 - [ ] GitHub Project board with one issue per feature, guardrail, eval item and deliverable (not checkable from Om's agent session, 2026-11-30: confirm by hand)
 - [ ] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; still open: Firestore checkpointer, LLM key/spend cap, both waiting on the GCP account)

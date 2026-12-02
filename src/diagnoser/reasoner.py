@@ -44,6 +44,7 @@ from contracts import (
     Observation,
     RejectionInfo,
 )
+from diagnoser.fix_check import proposal_problem
 from diagnoser.llm import ChatMessage, ChatModel, ChatModelError
 from diagnoser.ports import (
     ExecutorClientError,
@@ -142,6 +143,13 @@ class ProposeAnswer(_Answer):
         if len(names) != len(set(names)):
             raise ValueError("parameter names must be unique")
         return params
+
+
+def _fix_problem(answer: ProposeAnswer, policy: PolicySummaries) -> str | None:
+    """A proposal the executor's published policy says it would refuse (fix_check.py)."""
+    return proposal_problem(
+        answer.action, {p.name: p.value for p in answer.params}, policy.remediate
+    )
 
 
 def parse_answer[A: _Answer](text: str, model: type[A]) -> A:
@@ -422,9 +430,17 @@ class LLMReasoner:
         return self._policy
 
     async def _ask[A: _Answer](
-        self, role: str, state: IncidentState, model: type[A]
+        self,
+        role: str,
+        state: IncidentState,
+        model: type[A],
+        check: Callable[[A, PolicySummaries], str | None] | None = None,
     ) -> tuple[A | None, _Usage]:
         """One question to the model, with up to `repair_attempts` corrections.
+
+        `check` (optional) looks at an answer that parsed and returns a problem or None. A
+        problem is treated like a schema error: the model sees it and gets a repair turn. Used by
+        `propose` so a fix the executor would refuse never reaches the human (fix_check.py).
 
         Returns (answer or None, tokens used). Never raises for model or policy failures: the
         caller applies its safe default.
@@ -470,6 +486,9 @@ class LLMReasoner:
             usage.tokens_out += result.output_tokens
             try:
                 answer = parse_answer(result.text, model)
+                problem = check(answer, policy) if check is not None else None
+                if problem is not None:
+                    raise ValueError(problem)
             except ValueError as exc:
                 log.warning(
                     "llm answer invalid", extra={**ctx, "attempt": attempt, "error": str(exc)}
@@ -523,7 +542,7 @@ class LLMReasoner:
         return usage.reasoned(assessed)
 
     async def propose(self, state: IncidentState) -> Reasoned[FixProposal]:
-        answer, usage = await self._ask("propose", state, ProposeAnswer)
+        answer, usage = await self._ask("propose", state, ProposeAnswer, check=_fix_problem)
         if answer is None:
             raise ReasonerError(
                 "no valid fix proposal from the model",
