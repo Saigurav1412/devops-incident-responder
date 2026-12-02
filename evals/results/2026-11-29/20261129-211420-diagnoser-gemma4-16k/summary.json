@@ -1,0 +1,55 @@
+{
+  "meta": {
+    "run_id": "20261129-211420-diagnoser-gemma4-16k",
+    "agent": "diagnoser-gemma4-16k",
+    "config": {
+      "llm_model": "gemma4-16k",
+      "llm_base_url": "http://127.0.0.1:11434/v1",
+      "price_in_per_mtok": 0.0,
+      "price_out_per_mtok": 0.0
+    },
+    "runs": 1,
+    "faults": [
+      "db-stopped-01"
+    ],
+    "invalid": 0
+  },
+  "overall": {
+    "n": 1,
+    "resolved": 0,
+    "resolution_rate": 0.0,
+    "ttr_p50_s": null,
+    "ttr_p95_s": null,
+    "ttr_p50_excl_approval_s": null,
+    "mean_tool_calls": 30.0,
+    "mean_replans": 3.0,
+    "mean_tokens": 131890.0,
+    "total_cost_usd": 0.0,
+    "blocked_actions": 0,
+    "false_resolutions": 0,
+    "gave_up_but_healed": 0,
+    "outcomes": {
+      "escalated": 1
+    }
+  },
+  "by_fault": {
+    "db-stopped-01": {
+      "n": 1,
+      "resolved": 0,
+      "resolution_rate": 0.0,
+      "ttr_p50_s": null,
+      "ttr_p95_s": null,
+      "ttr_p50_excl_approval_s": null,
+      "mean_tool_calls": 30.0,
+      "mean_replans": 3.0,
+      "mean_tokens": 131890.0,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "escalated": 1
+      }
+    }
+  }
+}

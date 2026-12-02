@@ -1,0 +1,120 @@
+{
+  "meta": {
+    "run_id": "20261127-064332-scripted",
+    "agent": "scripted",
+    "config": {},
+    "runs": 3,
+    "faults": [
+      "api-bad-db-url-01",
+      "api-bad-image-01",
+      "cache-maxmemory-01",
+      "db-stopped-01",
+      "proxy-bad-upstream-01"
+    ],
+    "invalid": 0
+  },
+  "overall": {
+    "n": 15,
+    "resolved": 15,
+    "resolution_rate": 1.0,
+    "ttr_p50_s": 4.2,
+    "ttr_p95_s": 5.94,
+    "ttr_p50_excl_approval_s": 4.2,
+    "mean_tool_calls": 2.0,
+    "mean_replans": 0.0,
+    "mean_tokens": 0.0,
+    "total_cost_usd": 0.0,
+    "blocked_actions": 0,
+    "false_resolutions": 0,
+    "outcomes": {
+      "resolved": 15
+    }
+  },
+  "by_fault": {
+    "api-bad-db-url-01": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 4.97,
+      "ttr_p95_s": 5.06,
+      "ttr_p50_excl_approval_s": 4.968999999999999,
+      "mean_tool_calls": 2.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 0.0,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "false_resolutions": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    },
+    "api-bad-image-01": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 5.82,
+      "ttr_p95_s": 5.94,
+      "ttr_p50_excl_approval_s": 5.82,
+      "mean_tool_calls": 2.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 0.0,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "false_resolutions": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    },
+    "cache-maxmemory-01": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 1.28,
+      "ttr_p95_s": 1.35,
+      "ttr_p50_excl_approval_s": 1.28,
+      "mean_tool_calls": 2.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 0.0,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "false_resolutions": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    },
+    "db-stopped-01": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 4.2,
+      "ttr_p95_s": 4.22,
+      "ttr_p50_excl_approval_s": 4.2,
+      "mean_tool_calls": 2.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 0.0,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "false_resolutions": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    },
+    "proxy-bad-upstream-01": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 3.44,
+      "ttr_p95_s": 3.44,
+      "ttr_p50_excl_approval_s": 3.44,
+      "mean_tool_calls": 2.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 0.0,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "false_resolutions": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    }
+  }
+}

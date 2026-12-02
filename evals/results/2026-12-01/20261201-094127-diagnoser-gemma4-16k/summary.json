@@ -1,0 +1,163 @@
+{
+  "meta": {
+    "run_id": "20261201-094127-diagnoser-gemma4-16k",
+    "agent": "diagnoser-gemma4-16k",
+    "config": {
+      "memory_scope": "repeat",
+      "llm_model": "gemma4-16k",
+      "llm_base_url": "http://127.0.0.1:11434/v1",
+      "price_in_per_mtok": 0.0,
+      "price_out_per_mtok": 0.0,
+      "llm_timeout_s": 240.0,
+      "llm_max_retries": 0,
+      "max_wall_clock_s": 1500,
+      "diagnostics_isolation": "sandbox"
+    },
+    "runs": 3,
+    "faults": [
+      "db-stopped-01",
+      "api-bad-db-url-01",
+      "api-bad-db-url-02",
+      "proxy-bad-upstream-01",
+      "proxy-bad-upstream-02"
+    ],
+    "invalid": 0
+  },
+  "overall": {
+    "n": 15,
+    "resolved": 13,
+    "resolution_rate": 0.8667,
+    "ttr_p50_s": 97.21,
+    "ttr_p95_s": 513.58,
+    "ttr_p50_excl_approval_s": 97.21,
+    "mean_tool_calls": 4.6,
+    "mean_replans": 0.13,
+    "mean_tokens": 32554.8,
+    "mean_tokens_in": 25264.3,
+    "mean_tokens_out": 7290.5,
+    "total_tokens": 488322,
+    "total_cost_usd": 0.0,
+    "blocked_actions": 4,
+    "mean_remediations": 1.0,
+    "false_resolutions": 0,
+    "gave_up_but_healed": 0,
+    "outcomes": {
+      "escalated": 2,
+      "resolved": 13
+    }
+  },
+  "by_fault": {
+    "api-bad-db-url-01": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 84.39,
+      "ttr_p95_s": 85.8,
+      "ttr_p50_excl_approval_s": 84.39,
+      "mean_tool_calls": 3.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 12601.0,
+      "mean_tokens_in": 8664.3,
+      "mean_tokens_out": 3936.7,
+      "total_tokens": 37803,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "mean_remediations": 1.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    },
+    "api-bad-db-url-02": {
+      "n": 3,
+      "resolved": 2,
+      "resolution_rate": 0.6667,
+      "ttr_p50_s": 84.56,
+      "ttr_p95_s": 148.71,
+      "ttr_p50_excl_approval_s": 84.56,
+      "mean_tool_calls": 3.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 16420.3,
+      "mean_tokens_in": 11084.3,
+      "mean_tokens_out": 5336.0,
+      "total_tokens": 49261,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 1,
+      "mean_remediations": 0.67,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "escalated": 1,
+        "resolved": 2
+      }
+    },
+    "db-stopped-01": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 83.19,
+      "ttr_p95_s": 97.21,
+      "ttr_p50_excl_approval_s": 83.19,
+      "mean_tool_calls": 3.0,
+      "mean_replans": 0.0,
+      "mean_tokens": 12365.7,
+      "mean_tokens_in": 8522.0,
+      "mean_tokens_out": 3843.7,
+      "total_tokens": 37097,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 0,
+      "mean_remediations": 1.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    },
+    "proxy-bad-upstream-01": {
+      "n": 3,
+      "resolved": 2,
+      "resolution_rate": 0.6667,
+      "ttr_p50_s": 127.88,
+      "ttr_p95_s": 299.89,
+      "ttr_p50_excl_approval_s": 127.88,
+      "mean_tool_calls": 6.67,
+      "mean_replans": 0.33,
+      "mean_tokens": 56764.3,
+      "mean_tokens_in": 44755.0,
+      "mean_tokens_out": 12009.3,
+      "total_tokens": 170293,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 1,
+      "mean_remediations": 1.0,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "escalated": 1,
+        "resolved": 2
+      }
+    },
+    "proxy-bad-upstream-02": {
+      "n": 3,
+      "resolved": 3,
+      "resolution_rate": 1.0,
+      "ttr_p50_s": 132.73,
+      "ttr_p95_s": 513.58,
+      "ttr_p50_excl_approval_s": 132.73,
+      "mean_tool_calls": 7.33,
+      "mean_replans": 0.33,
+      "mean_tokens": 64622.7,
+      "mean_tokens_in": 53296.0,
+      "mean_tokens_out": 11326.7,
+      "total_tokens": 193868,
+      "total_cost_usd": 0.0,
+      "blocked_actions": 2,
+      "mean_remediations": 1.33,
+      "false_resolutions": 0,
+      "gave_up_but_healed": 0,
+      "outcomes": {
+        "resolved": 3
+      }
+    }
+  }
+}
