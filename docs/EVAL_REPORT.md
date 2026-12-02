@@ -24,9 +24,11 @@ own claim never counts: a "false resolution" is the agent saying fixed while the
 socket proxy; every episode records `diagnostics_isolation`, and all runs here say `sandbox`.
 
 **Caps** (AGENTS.md rule 5): 12 iterations, 30 tool calls, 3 replans, 150,000 tokens per
-incident; for LLM runs `MAX_WALL_CLOCK_S=1500`, `LLM_TIMEOUT_S=240`, `LLM_MAX_RETRIES=0` on
-gemma4 (pinned by `evals/run_local.sh` from 2026-12-01 on; earlier runs state theirs in their
-write-up), harness timeout 1800 s.
+incident; for LLM runs `MAX_WALL_CLOCK_S=1500` and a harness timeout of 1800 s. Per LLM call:
+gemma4 `LLM_TIMEOUT_S=240`, `LLM_MAX_RETRIES=0` (pinned by `evals/run_local.sh` from 2026-12-01
+on; Om's memory-on run `022158` predates that and allowed 2 retries); gpt-5.4-mini
+`LLM_TIMEOUT_S=90`, `LLM_MAX_RETRIES=2` (recorded in its config, `sai-mac-gpt-5.4-mini.md`). Each
+run from #34 on records its caps in `summary.json`.
 
 **Agents:**
 - `diagnoser-scripted`: the real pipeline (graph, service, Slack click, A2A, executor) with a
@@ -79,12 +81,13 @@ Per fault (resolved ✓, else the outcome):
 gpt-5.4-mini's took 12.5–42 s.
 
 **Tokens per incident** (in + out, from `episodes.jsonl`): resolved incidents took a median of
-20,242–52,410 tokens per run on gemma4 and 23,340 on gpt-5.4-mini; unresolved ones ran up to the
-150,000 cap (151,328 and 158,210: the cap is checked between steps, so one step can pass it).
+20,242–52,410 tokens per run on gemma4 and 23,340 on gpt-5.4-mini. Unresolved incidents ended
+between 12,380 and 158,210 tokens; three passed the 150,000 cap (151,328, 158,210 and 152,857: the
+cap is checked between steps, so one step can pass it).
 gpt-5.4-mini cost $0.017–0.104 per resolved incident and $0.40 for the 5.
 
-**PENDING:** the same slice × 3 per arm on gemma4 (Om's laptop, tonight), and on gpt-5.4-mini the
-full 12 × 3 (needs the OpenAI key decision).
+**PENDING:** the same slice × 3 per arm on gemma4 (run on Om's laptop 2026-12-01, to be committed),
+and the gpt-5.4-mini runs on Sai's OpenAI key (decided 2026-12-01; Sai sets how many).
 
 ## 4. Ablations
 
@@ -135,7 +138,8 @@ reject it.
 - **The harness approves every proposal:** the approval layer is only exercised by a person in
   the deployed runs.
 - **Memory is word overlap + container-state evidence, in-process** (no vector recall, no
-  Firestore yet).
+  Firestore yet). The fix for a wrong recall (#37) is shown by tests built from the live evidence;
+  no live run has shown it working yet (`evals/FAILURE_MODES.md` F3).
 
 ## 7. Cost
 
