@@ -168,9 +168,11 @@ else 8000). `src/diagnoser/wiring.py` builds the real objects from config (`buil
 memory and checkpoints (Firestore pending, so a restart loses paused incidents). Before binding a port
 it checks the config and exits with status 2, listing **every** problem (never a secret value): LLM
 model/key, intake token, Slack token/secret/channel, approver allowlist, approval key, executor auth.
-Executor auth today is the local dev mode only: `EXECUTOR_DEV_TOKEN` (env var, not `.env`, ≥ 32 chars,
-the value the executor was started with), sent only to a localhost `EXECUTOR_URL`. Google ID tokens to the
-VM are not built yet (GCP on hold). HTTP clients are closed on shutdown.
+Executor auth, two modes: locally, `EXECUTOR_DEV_TOKEN` (env var, not `.env`, ≥ 32 chars, the value the
+executor was started with), sent only to a localhost `EXECUTOR_URL`. Deployed (no dev token, a non-local
+`EXECUTOR_URL`): a Google-signed ID token for the service's own account, from the metadata server
+(`diagnoser.wiring.id_token_provider`), audience `EXECUTOR_AUDIENCE` (empty → `EXECUTOR_URL`), the
+same default the executor verifies (§2.2), cached 45 min. HTTP clients are closed on shutdown.
 
 **Local model** (e.g. Ollama): `LLM_BASE_URL=http://127.0.0.1:11434/v1`, `LLM_MODEL=<model>`, no key.
 - **Context window ≥ 16K.** Ollama's default is 4K; our prompt alone is ~3.3k tokens, so a thinking model
