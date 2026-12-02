@@ -439,7 +439,16 @@ class DiagnoserNodes:
             rationale=proposal.rationale,
             rollback=proposal.rollback,
         )
-        self._log(state, "fix proposed", action=proposed.action, action_id=proposed.action_id)
+        # The params too: when the executor refuses a fix, the agent's log alone should say what
+        # was proposed (run 20261201-072810 didn't). Catalog params are service names, files,
+        # tags and sizes, never secrets (set_env is disabled, INTERFACES §2.4).
+        self._log(
+            state,
+            "fix proposed",
+            action=proposed.action,
+            action_id=proposed.action_id,
+            params=dict(proposed.params),
+        )
         return {"proposed": proposed, "budget": self._add_budget(state, **self._tokens(answer))}
 
     async def request_approval(self, state: IncidentState) -> dict[str, Any]:
