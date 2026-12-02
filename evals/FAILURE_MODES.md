@@ -57,6 +57,11 @@ stays up and only HTTP returns 502. The agent has to look at the config, not at 
 
 On 2026-11-30 (older code) both proxy faults ended in `timeout` too.
 
+At n = 3 (Om's runs `094127`, `103056`, `112628`; #50) it went better: proxy-bad-upstream-01
+resolved 6 of 9 and -02 8 of 9. Of the 4 proxy failures there, one was a fix refused after
+approval (F5) and two were "no fix proposal" after 1 and 6 tool calls, so the misdiagnosis is
+still the main failure, just less often than the single runs suggested.
+
 **How it goes wrong** (from `agent.jsonl`):
 - **Evidence read, then refuted:** in `022158` the agent ran `cat runtime/nginx.conf`, the file
   with the bad upstream, and then marked the config hypothesis refuted (om-wsl2.md). Two of that
