@@ -37,6 +37,7 @@ from contracts import (
 from diagnoser.budget import budget_exceeded_reason
 from diagnoser.evidence import first_listing, incident_evidence
 from diagnoser.ports import DiagnoserDeps, ExecutorClientError, Reasoned, ReasonerError
+from diagnoser.repeats import is_repeat
 from memory.store import compose_symptoms
 from obs.logging import get_logger
 
@@ -383,6 +384,13 @@ class DiagnoserNodes:
         answer = await self.deps.reasoner.next_command(state)
         if answer.value is None:
             # Nothing more worth checking; verify_hypothesis decides with what we have.
+            return {"budget": self._add_budget(state, **self._tokens(answer))}
+        if is_repeat(answer.value, state["observations"]):
+            # The same argv already ran since the last fix: its result is in the observations,
+            # and running it again can't add evidence (repeats.py; a live run looped on
+            # `docker ps -a` 9 times). Treated like "nothing more to check", whatever reasoner
+            # picked it; the LLM reasoner already gave its model a repair turn for this.
+            self._log(state, "repeated diagnostic skipped", argv=answer.value)
             return {"budget": self._add_budget(state, **self._tokens(answer))}
 
         request = DiagnoseRequest(incident_id=state["incident_id"], command=answer.value)
