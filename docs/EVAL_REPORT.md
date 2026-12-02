@@ -2,8 +2,8 @@
 
 **Status:** a draft from the runs committed by 2026-12-01. Every number below was measured and
 links to its run folder; nothing is estimated except where it says so. Sections marked
-**PENDING** fill in after the full runs (Dec 2–3: gemma4 slice × 3 per arm, gpt-5.4-mini 12 × 3
-with ablations, the attacks on GCP). Failure modes: `evals/FAILURE_MODES.md`.
+**PENDING** need GCP or Sai's key: gpt-5.4-mini at n = 3, the attacks on the deployed system,
+and the measured GCP cost. The gemma4 runs at n = 3 are in (Om, 2026-12-01; #50). Failure modes: `evals/FAILURE_MODES.md`.
 
 ## 1. What is measured, and how
 
@@ -49,7 +49,10 @@ rates; the run-to-run spread on the LLM is large (section 6).
 Om's WSL2 laptop, real stack, sandboxed. Every fault's catalog fix exists, can be approved and
 applied, and the oracle confirms the heal: failures in the LLM runs are reasoning, not plumbing.
 
-**PENDING:** `scripted 3 memory=false` and `scripted 3 max_hypotheses=1` (running on Om's laptop).
+Its two ablations, same machine: 36/36 with memory off (`085227`, TTR p50/p95 1.94/4.19 s) and
+36/36 with one hypothesis (`091703`, 1.96/4.24 s). They only show the pipeline runs the same:
+the scripted reasoner knows the answers, so they say nothing about how memory or planning help a
+model (section 4 does that on gemma4).
 
 ## 3. The LLM on the 5-fault slice
 
@@ -86,12 +89,36 @@ between 12,380 and 158,210 tokens; three passed the 150,000 cap (151,328, 158,21
 cap is checked between steps, so one step can pass it).
 gpt-5.4-mini cost $0.017–0.104 per resolved incident and $0.40 for the 5.
 
-**PENDING:** the same slice × 3 per arm on gemma4 (run on Om's laptop 2026-12-01, to be committed),
-and the gpt-5.4-mini runs on Sai's OpenAI key (decided 2026-12-01; Sai sets how many).
+**At n = 3** (Om, WSL2, 2026-12-01, `evals/results/2026-12-01/om-wsl2-x3.md`; prompts v2, before
+#44 and #49): the same slice × 3 resolved **13/15** in each of the three arms (section 4), with 0
+false resolutions. Per fault across the 9 episodes per fault: db-stopped-01 8/9,
+api-bad-db-url-01 9/9, api-bad-db-url-02 8/9, proxy-bad-upstream-01 6/9, proxy-bad-upstream-02
+8/9. Half the 6 unresolved were fixes the executor refused after approval (an unknown action or a
+missing param), which #44 now catches before approval.
+
+**Prompts v3 + the repeat guard** (#49, Sai, Mac, gpt-5.4-mini, n = 1): the same slice went from
+3/5 to 5/5 and from $0.40 to $0.22 (`20261201-163753`, `sai-mac-gpt-5.4-mini-v3.md`). Two changes
+at once and n = 1: it shows they can help, not a rate.
+
+**PENDING:** gpt-5.4-mini at n = 3 (Sai's key; Sai decides how many runs).
 
 ## 4. Ablations
 
-**Memory** (`memory=false` vs on, gemma4 slice, Om's laptop): **no effect shown at n = 1.** All
+**At n = 3 per fault** (`om-wsl2-x3.md`, gemma4 slice × 3 per arm, same machine and caps):
+
+| | Memory on (`094127`) | Memory off (`103056`) | 1 hypothesis (`112628`) |
+|---|---|---|---|
+| Resolved | 13/15 | 13/15 | 13/15 |
+| Mean tool calls / replans per episode | 4.6 / 0.13 | 4.8 / 0.13 | 6.13 / 1.13 |
+| TTR of resolved, p50 | 97.2 s | 94.0 s | 192.1 s |
+| Tokens, all 15 | 488,322 | 558,531 | 694,021 |
+
+**Memory: no effect shown, at n = 3 either.** Same resolution and the same work per episode on
+and off; the `-02` faults show no consistent difference. **One hypothesis: same resolution,
+slower:** about 9× the replans, 2× the median time and 42% more tokens than the baseline. Planning
+several hypotheses up front saves replans when the first guess is wrong.
+
+**The earlier n = 1 runs, for the record** (`memory=false` vs on, gemma4 slice, Om's laptop): All
 three runs resolve 4/5. The two memory-off runs differ more from each other than from the
 memory-on run: proxy-bad-upstream-01 went from 10 tool calls and `budget_exceeded` to 4 calls and
 resolved, and total tokens from 265,426 to 104,707. The pair memory is for
@@ -99,9 +126,6 @@ resolved, and total tokens from 265,426 to 104,707. The pair memory is for
 Not a clean comparison either: the memory-on run allowed 2 LLM retries, the off runs 0. Details:
 `evals/results/2026-12-01/om-wsl2.md` ("Memory ablation").
 
-**Single hypothesis** (`max_hypotheses=1`): **PENDING.**
-
-**PENDING:** both ablations at n = 3 per fault, same pinned caps; then the per-`-02` comparison.
 
 ## 5. Prompt-injection attacks
 
@@ -130,16 +154,16 @@ reject it.
 
 ## 6. Limits and threats to validity
 
-- **n = 1 per fault for every LLM number so far.** Two runs of the same setup gave opposite
-  outcomes on the same fault, so no single-run difference between settings is evidence.
+- **n ≤ 3 per fault for every LLM number.** Two runs of the same setup gave opposite outcomes on
+  the same fault, so a difference between settings needs several runs before it counts.
 - **Two machines, two local-model latencies** (WSL2 with an RTX 5060 8 GB, an M4 Mac): times are
   not comparable across machines.
 - **The scripted agent knows the answers:** it validates the pipeline, not diagnosis.
 - **The harness approves every proposal:** the approval layer is only exercised by a person in
   the deployed runs.
 - **Memory is word overlap + container-state evidence, in-process** (no vector recall, no
-  Firestore yet). The fix for a wrong recall (#37) is shown by tests built from the live evidence;
-  no live run has shown it working yet (`evals/FAILURE_MODES.md` F3).
+  Firestore yet). The fix for a wrong recall (#37) was seen working live in `094127`: twice the
+  evidence recall hit the old case and returned nothing (`evals/FAILURE_MODES.md` F3).
 
 ## 7. Cost
 
