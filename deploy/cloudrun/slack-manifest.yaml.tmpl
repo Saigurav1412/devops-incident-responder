@@ -1,0 +1,22 @@
+# Slack app manifest for the approval bot. `deploy/gcp/setup.sh slack` fills in the URL and writes
+# deploy/gcp/out/slack-manifest.yaml; paste that at api.slack.com/apps → Create New App →
+# From a manifest. The bot only posts approval messages (chat:write) and receives button
+# clicks at /slack/interactions (approval/web.py), each one checked against the signing secret.
+display_information:
+  name: incident-responder
+  description: Approves fixes proposed by the incident diagnoser (CSCI 599)
+features:
+  bot_user:
+    display_name: incident-responder
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+settings:
+  interactivity:
+    is_enabled: true
+    request_url: __DIAGNOSER_URL__/slack/interactions
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

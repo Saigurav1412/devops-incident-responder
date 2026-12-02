@@ -1,0 +1,10 @@
+# Cloud Build: build the diagnoser image and push it (deploy/gcp/setup.sh diagnoser runs this).
+# _IMAGE is passed by setup.sh: <region>-docker.pkg.dev/<project>/ir/diagnoser:<git sha>.
+# linux/amd64 is Cloud Run's platform; building here (not on Sai's arm64 Mac) avoids a wrong arch.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "--platform=linux/amd64", "-f", "deploy/cloudrun/Dockerfile", "-t", "${_IMAGE}", "."]
+images:
+  - ${_IMAGE}
+options:
+  logging: CLOUD_LOGGING_ONLY

@@ -40,7 +40,7 @@ src/
   config/       typed env config, `from config import get_settings` (both)
 target/         docker-compose stack the agent repairs (Om)
 evals/          faults/, harness.py, adversarial/, results/<date>/ (Om)
-deploy/         cloudrun/ (Sai), vm/ and sandbox/ (Om; sandbox/ = the diagnostics container), ollama/ (local dev model, both)
+deploy/         gcp/ (setup.sh: the whole GCP project, both), cloudrun/ (Sai), vm/ and sandbox/ (Om; sandbox/ = the diagnostics container), ollama/ (local dev model, both)
 tests/
 docs/           INTERFACES, PHASES, DECISIONS, HANDOFF
 handoffs/       one file per session: YYYY-MM-DD-HHMM-<name>.md (never edited after commit)
@@ -70,6 +70,8 @@ uv run python -m evals.harness --agent diagnoser --faults all --runs 3 --timeout
     --price-in <USD/1M in> --price-out <USD/1M out>                              # LLM from .env (LLM_MODEL, LLM_BASE_URL)
 uv run python -m evals.adversarial --agent diagnoser --attacks all --timeout-s 1800  # prompt-injection attacks (evals/adversarial/README.md)
 evals/run_local.sh scripted 3 | slice 1 | attacks   # the agreed eval runs, sandboxed, one command each (evals/README.md)
+deploy/gcp/setup.sh check infra slack secrets vm diagnoser smoke   # GCP, step by step (docs/walkthroughs/gcp-deploy.md); DRY_RUN=1 prints only
+deploy/gcp/setup.sh pause | resume | down                          # stop / restart / delete what bills by the hour
 # diagnostics sandbox + its socket proxy, both containers (docs/walkthroughs/socket-proxy.md §4); then DIAGNOSE_SANDBOX=ir-sandbox
 SANDBOX_UID=$(id -u) SANDBOX_GID=$(id -g) docker compose -f deploy/sandbox/docker-compose.yml up -d --build
 # proxy-only mode on a Linux host (same walkthrough §1); then DIAGNOSE_DOCKER_HOST=unix:///tmp/ir-proxy/docker.sock

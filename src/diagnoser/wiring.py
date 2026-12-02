@@ -12,10 +12,12 @@ HOW:  `startup_problems()` lists EVERYTHING that's missing or unsafe at once (ne
       values), and `build_deps_from_settings()` refuses to build while the list isn't empty.
       Failing at startup is better than failing on the first incident or the first Slack click.
 
-Executor auth today: only the local dev mode. EXECUTOR_DEV_TOKEN (same variable and >= 32 chars
-rule as Om's `python -m executor`), sent only to a localhost EXECUTOR_URL, the client-side mirror
-of the executor's "dev token only on 127.0.0.1" rule. Google ID tokens (Cloud Run -> VM) are not
-built yet: they need GCP, which is on hold.
+Executor auth, two modes (the client-side mirror of `python -m executor`):
+  * local dev: EXECUTOR_DEV_TOKEN (>= 32 chars), sent only to a localhost EXECUTOR_URL;
+  * deployed (Cloud Run -> the VM): no dev token and a non-local EXECUTOR_URL. Each call carries a
+    Google-signed ID token for the service's own account (diagnoser-sa), fetched from the
+    metadata server, with audience EXECUTOR_AUDIENCE or else EXECUTOR_URL: the same default the
+    executor's verifier uses (executor/__main__.py), so the two agree without extra config.
 
 Not persistent yet: incident memory and graph checkpoints live in this process (Firestore is a
 GCP item). A restart loses paused incidents; the startup log says so.
@@ -23,7 +25,9 @@ GCP item). A restart loses paused incidents; the startup log says so.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -87,11 +91,13 @@ def startup_problems(settings: Settings, env: Mapping[str, str]) -> list[str]:
     # Executor auth
     dev_token = env.get(DEV_TOKEN_ENV, "")
     if not dev_token:
-        problems.append(
-            f"{DEV_TOKEN_ENV} is not set. Google ID tokens to a remote executor aren't "
-            "implemented yet (GCP on hold); for a local executor, export the same "
-            f"{DEV_TOKEN_ENV} the executor was started with"
-        )
+        if _is_local(settings.executor_url):
+            problems.append(
+                f"{DEV_TOKEN_ENV} is not set: a local executor needs the same "
+                f"{DEV_TOKEN_ENV} it was started with (Google ID tokens are for a remote one)"
+            )
+        # else: deployed mode, Google ID tokens (id_token_provider); nothing to check here,
+        # the metadata server only exists on GCP and the first call says so if it's missing.
     elif len(dev_token) < DEV_TOKEN_MIN_CHARS:
         problems.append(f"{DEV_TOKEN_ENV} must be at least {DEV_TOKEN_MIN_CHARS} characters")
     elif not _is_local(settings.executor_url):
@@ -115,6 +121,57 @@ def _static_token(token: str) -> Callable[[], Awaitable[str]]:
         return token
 
     return provider
+
+
+# Google ID tokens live 1 hour; refresh well before that so a token never expires in flight.
+ID_TOKEN_REUSE_S = 45 * 60
+
+
+def _fetch_google_id_token(audience: str) -> str:
+    """A Google-signed ID token for this process's service account (blocking).
+
+    On Cloud Run that's the service's account (diagnoser-sa), from the metadata server.
+    Adapted from https://cloud.google.com/run/docs/authenticating/service-to-service — the
+    google-auth call Google documents for service-to-service auth.
+    """
+    import google.auth.transport.requests
+    from google.oauth2 import id_token
+
+    return id_token.fetch_id_token(google.auth.transport.requests.Request(), audience)
+
+
+def id_token_provider(
+    audience: str,
+    *,
+    fetch: Callable[[str], str] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Callable[[], Awaitable[str]]:
+    """Token provider for the A2A client: a cached Google ID token for `audience`.
+
+    The fetch is blocking (google-auth), so it runs in a thread; one lock means concurrent
+    requests after expiry fetch once, not once each.
+    """
+    cached: dict[str, float | str] = {}
+    lock = asyncio.Lock()
+
+    async def provider() -> str:
+        async with lock:
+            fetched_at = cached.get("at")
+            if not isinstance(fetched_at, float) or clock() - fetched_at >= ID_TOKEN_REUSE_S:
+                # Looked up at call time (not bound as a default) so tests can replace it.
+                get = fetch or _fetch_google_id_token
+                cached["token"] = await asyncio.to_thread(get, audience)
+                cached["at"] = clock()
+            return str(cached["token"])
+
+    return provider
+
+
+def executor_token_provider(settings: Settings, env: Mapping[str, str]):
+    """The dev token for a local executor, else Google ID tokens (see the module docstring)."""
+    if env.get(DEV_TOKEN_ENV):
+        return _static_token(env[DEV_TOKEN_ENV])
+    return id_token_provider(settings.executor_audience or settings.executor_url)
 
 
 def build_reasoner(settings: Settings, chat: ChatModel, policy: PolicySource) -> LLMReasoner:
@@ -156,7 +213,7 @@ def build_deps_from_settings(
 
     executor = A2AExecutorClient(
         settings.executor_url,
-        token_provider=_static_token(env[DEV_TOKEN_ENV]),
+        token_provider=executor_token_provider(settings, env),
         http_client=executor_http,
         max_output_bytes=settings.max_output_bytes,
     )

@@ -36,3 +36,8 @@ evals/results/*/*/
 
 # attack run output (commit the traces you report on, deliberately: git add -f)
 evals/adversarial/results/*/*/
+
+# deploy/gcp: local config and secrets (copied from the .example files), generated output
+deploy/gcp/config.env
+deploy/gcp/secrets.env
+deploy/gcp/out/

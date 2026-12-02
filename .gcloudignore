@@ -1,0 +1,13 @@
+# What `gcloud builds submit` (deploy/gcp/setup.sh diagnoser) must NOT upload to Cloud Build.
+# Default-deny, then exactly what deploy/cloudrun/Dockerfile copies: never .env, secrets, the
+# venv, eval results or local state. tests/test_gcp_setup.py checks this list.
+/*
+!/pyproject.toml
+!/uv.lock
+!/README.md
+!/src/
+!/deploy/
+/deploy/*
+!/deploy/cloudrun/
+**/__pycache__/
+**/.env
