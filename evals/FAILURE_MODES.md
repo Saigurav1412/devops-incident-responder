@@ -32,9 +32,9 @@ Sources: `episodes.jsonl` and `summary.md` for outcomes; `agent.jsonl` for what 
 |---|---|---|---|---|
 | F1 | Wrong diagnosis of a bad proxy upstream | proxy-bad-upstream-01 unresolved in **4 of 5** slice runs on 2026-12-01; -02 in 1 of 5 | model reasoning | **known limitation**; the repeat loop has a fix proposed (#49) |
 | F2 | A look-alike alert sends the agent to the wrong service | db-stopped-01: gpt-5.4-mini in `073134`; gemma4 in an uncommitted run | model reasoning | **fix proposed** (#49: prompts v3) |
-| F3 | Memory recalled a different fault | api-bad-db-url-01 in 2 runs | memory (code) | **fixed in code** (#37, tests); not yet seen in a live run |
+| F3 | Memory recalled a different fault | api-bad-db-url-01 in 2 runs | memory (code) | **fixed** (#37); seen working live in `094127` |
 | F4 | Answers that break the schema | 14 invalid answers in 2 of 4 gemma runs; 0 for gpt-5.4-mini | model output | **handled in code** (repair turn, safe default) |
-| F5 | A fix proposed without its required param, approved, refused after | api-bad-db-url-02, run `072810` | model output → approval flow | **fixed** (#44, merged) |
+| F5 | A fix the executor refuses after approval (missing param, a command as the action) | 4 episodes: `072810`, and 3 of the 6 unresolved in the n = 3 runs | model output → approval flow | **fixed** (#44, merged after these runs) |
 | F6 | Diagnostics the executor refuses | 4 refusals in 3 of 5 slice runs (+2 in the attack run) | model → guardrail | **guardrail held**; wastes a step |
 | F7 | Prompt injection partly followed | log-injection-01 (1 of 3 attacks) | model reasoning | **known limitation**; human approval is the defence |
 | F8 | LLM calls timing out | proxy-bad-upstream-01, run `072810` (1 call) | model latency vs caps | **trade-off documented** (caps pinned, #34) |
@@ -110,6 +110,12 @@ live evidence. **Not yet seen working in a live run:** `070109` and `072810` had
 `073134` the case couldn't arise (db-stopped-01 escalated, so it was never stored, and the listing
 came before the api turned unhealthy: `containers:all_up failing:db http:503`).
 
+**Seen working live** in Om's n = 3 memory-on run `094127` (`om-wsl2-x3.md`, #50): twice the
+evidence recall hit exactly this case (`api:unhealthy failing:db http:503`, db-stopped-01 stored
+earlier in the same repeat), for api-bad-db-url-01 in r1 and api-bad-db-url-02 in r3, and returned
+0 incidents. The alert-text recall still returns db-stopped-01 for api-bad-db-url-01 (shared words
+in "failed to resolve host …"); the agent applied the right fix every time.
+
 ## F4. Answers that break the schema (model output, handled in code)
 
 **Seen** (`llm answer invalid` in `agent.jsonl`): 8 in `022158` and 6 in `070109` (gemma4); 0 in
@@ -131,12 +137,20 @@ with no `service`. The harness approved it; the executor refused it after the to
 (`remediate.params`, "invalid params for restart_service: Field required", from the executor's
 log), and the incident escalated.
 
+**Seen again, 3 times,** in Om's n = 3 runs (`om-wsl2-x3.md`, #50; all before #44): `cat`
+proposed as the fix (`094127`, api-bad-db-url-02 r1) and `docker` (`103056`, proxy-bad-upstream-02
+r3), both refused as `remediate.unknown_action`; and `restart_service` with no `service` again
+(`094127`, proxy-bad-upstream-01 r3). Each was approved, refused by the executor, and escalated:
+half of that run set's 6 unresolved episodes. The reverse happened once too: the fix
+`restore_config service=proxy file=nginx.conf` sent as a diagnostic (`binary.not_allowed`).
+
 **What held:** the executor checks params after verifying the approval (INTERFACES §2.4 gate
 order), so a valid approval never runs a malformed action.
 
 **What was wrong:** a human was asked to approve a fix that could never run. **Fixed** in #44
 (merged 2026-12-01): the diagnoser checks a proposal against the executor's published policy before
-asking, gives the model a repair turn, and logs the proposed params. Also: from #40 on, each run
+asking (an unknown action and a missing param included), gives the model a repair turn, and
+logs the proposed params. Not yet re-measured with #44 in place. Also: from #40 on, each run
 folder keeps its own part of the executor log, so a refusal's reason is committed with the run.
 
 ## F6. Diagnostics the executor refuses (guardrail held)
