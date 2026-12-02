@@ -78,6 +78,11 @@ def _run(tmp_path, *args, env_lines=(), extra_env=None):
 KEY = "APPROVAL_SIGNING_KEY=" + "ab" * 32
 
 
+def _logs() -> set[Path]:
+    """Executor logs real runs left behind (git-ignored, so only on a used checkout)."""
+    return set((REPO / "evals" / "tmp").glob("run-local-*/executor.log"))
+
+
 def test_the_script_parses():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)  # noqa: S603, S607
 
@@ -133,6 +138,7 @@ def test_caps_that_dont_fit_are_refused(tmp_path, llm_server):
 def test_a_dry_run_slice_brings_up_the_sandbox_before_the_executor_and_runs_the_agreed_command(
     tmp_path, llm_server
 ):
+    before = _logs()
     r = _run(
         tmp_path, "slice", env_lines=[KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
     )
@@ -146,9 +152,7 @@ def test_a_dry_run_slice_brings_up_the_sandbox_before_the_executor_and_runs_the_
     line = out[harness:].splitlines()[0]
     assert f"--faults {_const('SLICE_FAULTS')} --runs 1 --timeout-s 1800" in line
     assert "nothing ran" in out
-    assert not list(
-        (REPO / "evals" / "tmp").glob("run-local-*/executor.log")
-    )  # a dry run writes nothing
+    assert _logs() == before  # a dry run writes no log (other runs' logs may exist: Sai, #39)
 
 
 def test_a_dry_run_scripted_suite_needs_no_llm(tmp_path):
@@ -179,9 +183,13 @@ def test_a_dry_run_attacks_run_all_three_with_the_llm(tmp_path, llm_server):
         ([], "no APPROVAL_SIGNING_KEY"),
         ([KEY], "LLM_MODEL isn't set"),
         ([KEY, "LLM_MODEL=gemma4-16k", "LLM_BASE_URL=http://127.0.0.1:1/v1"], "doesn't answer"),
-        ([KEY, "LLM_MODEL=gemma4-16k", "LLM_BASE_URL="], "Hosted runs are on hold"),
+        ([KEY, "LLM_MODEL=gpt-5.4-mini", "LLM_BASE_URL="], "OPENAI_API_KEY isn't set"),
+        (
+            [KEY, "LLM_MODEL=gpt-5.4-mini", "LLM_BASE_URL=", "OPENAI_API_KEY=sk-test"],
+            "needs PRICE_IN and PRICE_OUT",
+        ),
     ],
-    ids=["no-key", "no-model", "llm-down", "hosted-on-hold"],
+    ids=["no-key", "no-model", "llm-down", "openai-no-key", "openai-no-prices"],
 )
 def test_preflight_refuses_before_anything_starts(tmp_path, lines, why):
     r = _run(tmp_path, "slice", env_lines=lines)
@@ -209,3 +217,146 @@ def test_dotenv_is_read_never_sourced(tmp_path, llm_server):
 def test_the_memory_hint_prints_a_real_path():
     # Om's and Sai's real runs printed ".../<run>agent.jsonl" (no slash; #34).
     assert "%s/agent.jsonl" in TEXT and "%sagent.jsonl" not in TEXT
+
+
+# -- ablations and OpenAI runs (DECISIONS 2026-12-01: OpenAI is the hosted model) ------------
+
+
+def test_an_ablation_goes_to_the_harness_as_config(tmp_path, llm_server):
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, "slice", "1", "memory=false", env_lines=env)
+    assert r.returncode == 0, r.stderr
+    line = r.stderr[r.stderr.index("+ uv run python -m evals.harness --agent diagnoser ") :]
+    assert "--runs 1 " in line.splitlines()[0]
+    assert line.splitlines()[0].endswith("--config memory=false")
+
+
+def test_runs_are_optional_before_ablations_and_several_are_joined(tmp_path):
+    r = _run(tmp_path, "scripted", "memory=false", "max_hypotheses=1", env_lines=[KEY])
+    assert r.returncode == 0, r.stderr
+    assert (
+        "--agent diagnoser-scripted --faults all --runs 3 --config memory=false,max_hypotheses=1"
+        in r.stderr
+    )
+
+
+def test_no_ablation_means_no_config_flag(tmp_path):
+    r = _run(tmp_path, "scripted", "2", env_lines=[KEY])
+    assert r.returncode == 0 and "--config" not in r.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        (["memroy=false"], "unknown ablation 'memroy'"),
+        (["3", "memory"], "expected key=value"),
+        (["memory=$(id)"], "bad value"),
+        (["two"], "RUNS must be a number"),
+    ],
+    ids=["typo", "no-value", "shell-in-value", "runs-not-a-number"],
+)
+def test_bad_ablations_are_refused_before_anything_runs(tmp_path, args, why):
+    r = _run(tmp_path, "scripted", *args, env_lines=[KEY])
+    assert r.returncode != 0 and why in r.stderr, r.stderr
+    assert "+ " not in r.stderr  # refused before preflight: nothing started, nothing printed
+
+
+def test_an_openai_slice_records_the_given_prices(tmp_path):
+    r = _run(
+        tmp_path,
+        "slice",
+        env_lines=[KEY, "LLM_MODEL=gpt-5.4-mini", "LLM_BASE_URL=", "OPENAI_API_KEY=sk-test"],
+        extra_env={"PRICE_IN": "0.75", "PRICE_OUT": "4.50"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert "--price-in 0.75 --price-out 4.50" in r.stderr
+    assert "sk-test" not in r.stderr  # the key is checked, never printed
+
+
+def test_all_repeats_only_the_scripted_suite(tmp_path, llm_server):
+    # Sai, #40: `all 3` must not triple the hours-long (or paid) LLM slice.
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, "all", "3", "memory=false", env_lines=env)
+    assert r.returncode == 0, r.stderr
+    cmds = [
+        x
+        for x in r.stderr.splitlines()
+        if x.startswith("+ uv run python -m evals.") and "evals.keep_log" not in x
+    ]
+    scripted, slice_, attacks = cmds
+    assert "--agent diagnoser-scripted" in scripted and "--runs 3 --config memory=false" in scripted
+    assert "--agent diagnoser " in slice_ and "--runs 1 " in slice_ and "--config" not in slice_
+    assert "evals.adversarial" in attacks
+
+
+@pytest.mark.parametrize("price", ["abc", "1.2.3", "-1", "."])
+def test_a_price_that_isnt_a_number_is_refused_before_anything_starts(tmp_path, llm_server, price):
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, "slice", env_lines=env, extra_env={"PRICE_IN": price, "PRICE_OUT": "1"})
+    assert r.returncode != 0 and "must be numbers" in r.stderr, r.stderr
+    assert "+ " not in r.stderr
+
+
+# -- each run keeps its own part of the executor log (evals/keep_log.py) ----------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "results"),
+    [
+        (["scripted", "1"], "evals/results"),
+        (["slice"], "evals/results"),
+        (["attacks"], "evals/adversarial/results"),
+    ],
+    ids=["scripted", "slice", "attacks"],
+)
+def test_every_eval_keeps_the_executor_log_after_it_runs(tmp_path, llm_server, args, results):
+    env = [KEY, "LLM_MODEL=gemma4-16k", f"LLM_BASE_URL={llm_server}"]
+    r = _run(tmp_path, *args, env_lines=env)
+    assert r.returncode == 0, r.stderr
+    out = r.stderr
+    run_cmd = out.index(
+        "+ uv run python -m evals." + ("adversarial" if "adversarial" in results else "harness")
+    )
+    keep = out.index("+ uv run python -m evals.keep_log ")
+    assert run_cmd < keep
+    assert out[keep:].splitlines()[0].endswith("/executor.log 0 <run>/executor.log")
+
+
+def _keep_fn(tmp_path, log: str, mark: int, dir_: Path, before: str) -> subprocess.CompletedProcess:
+    """Run only log_mark/keep_executor_log from the script, for real (no DRY_RUN)."""
+    fns = re.search(
+        r"^log_mark\(\) \{.*?^\}\n.*?^keep_executor_log\(\) \{.*?^\}\n", TEXT, re.M | re.S
+    )
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(exist_ok=True)
+    (log_dir / "executor.log").write_text(log)
+    script = (
+        f"{fns.group(0)}\nDRY_RUN=0\nLOG_DIR='{log_dir}'\n"
+        f"echo \"mark=$(log_mark)\" >&2\nkeep_executor_log '{dir_}' {mark} '{before}'\n"
+    )
+    return subprocess.run(  # noqa: S603
+        ["bash", "-c", script],  # noqa: S607
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO,
+    )
+
+
+def test_keep_executor_log_copies_only_this_runs_lines(tmp_path):
+    old, new = "old run line\n", '{"message": "remediation rejected", "reason": "x"}\n'
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    r = _keep_fn(tmp_path, old + new, len(old), run_dir, before=str(tmp_path / "older-run"))
+    assert r.returncode == 0, r.stderr
+    assert f"mark={len(old + new)}" in r.stderr  # log_mark = the log's size in bytes
+    assert (run_dir / "executor.log").read_text() == new
+
+
+def test_a_failed_eval_never_puts_its_log_into_an_older_run(tmp_path):
+    # The harness wrote no folder, so latest_run still names the previous run: leave it alone.
+    old_run = tmp_path / "old-run"
+    old_run.mkdir()
+    r = _keep_fn(tmp_path, "line\n", 0, old_run, before=str(old_run))
+    assert r.returncode == 0 and "not kept" in r.stderr, r.stderr
+    assert not (old_run / "executor.log").exists()
