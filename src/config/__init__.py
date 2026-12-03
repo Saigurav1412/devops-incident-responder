@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     executor_audience: str = ""
     # sqlite file for the remediation idempotency store. Must survive executor restarts.
     executor_state_path: str = "var/executor-state.sqlite3"
+    # One JSON line per task (request, outcome; approval token redacted): evidence for the
+    # deployed attacks (executor/audit.py). Empty = off.
+    executor_audit_path: str = ""
     # DOCKER_HOST for DIAGNOSTICS only: the filtering socket proxy (`python -m
     # executor.socket_proxy`, INTERFACES §2.4), e.g. unix:///tmp/ir-proxy/docker.sock. Remediation
     # keeps the executor's own DOCKER_HOST (it must restart containers). Empty = diagnostics use
