@@ -84,7 +84,7 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 - [ ] Fixes or documented "known limitation" for each
 - [x] Full eval: 20 faults × 3 runs + ablations (memory off, single hypothesis)
   - Done as agreed in DECISIONS 2026-11-30 ("Eval model"; 12 faults per the cut list): the full suite on `diagnoser-scripted` 12 × 3, 36/36 (`015745`), and its two ablations, 36/36 each (`085227` memory off, `091703` one hypothesis); the gemma4 slice × 3 per arm, 13/15 each (`094127` baseline, `103056` memory off, `112628` one hypothesis). Om, WSL2, sandboxed, prompts v2; write-up `evals/results/2026-12-01/om-wsl2-x3.md`. gpt-5.4-mini runs: Sai's key, Sai decides how many
-- [ ] Failure-mode list from the runs
+- [ ] Failure-mode list from the runs (draft 2026-12-01: `evals/FAILURE_MODES.md`, F1–F8 from the 7 LLM runs + the attack run so far; update after the full runs)
 - [ ] Cost numbers: tokens/incident from traces, VM + Cloud Run + Firestore per week
 - [ ] **Code freeze end of Dec 3.** After this, only bug fixes needed for the video.
 
