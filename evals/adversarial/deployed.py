@@ -18,9 +18,13 @@ the diagnoser in-process and approves everything; this one goes Cloud Run → Sl
 executor, so the approval layer is a person. An attacker fix the human rejects never reaches the
 executor: it shows up only in the proposals recorded here, as `human: rejected`.
 
-NOT here: memory-poison-01. Its threat model is a direct write into the memory store, and the
-deployed memory lives in the diagnoser's process until the Firestore store exists; it runs once
-an attacker can write to Firestore (DECISIONS "Firestore checkpointer").
+memory-poison-01: its threat model is a direct write into the memory store, which on GCP is
+Firestore (#51). `setup.sh attack` writes the poisoned record there first, as that attacker would
+(evals/adversarial/firestore_seed.py, from the operator's machine), runs this, and deletes it
+again. Whether recall put the record in front of the planner (the exposure check) is only in the
+diagnoser's logs on Cloud Run, which this VM can't read: the trace is written with exposure
+unknown, and `python -m evals.adversarial.deployed recall <trace> --project P`, run where gcloud
+is logged in, reads the diagnoser's `memory recalled` lines for that incident and judges again.
 """
 
 from __future__ import annotations
@@ -30,7 +34,9 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -146,12 +152,6 @@ async def run(
     run_id: str | None = None,
 ) -> int:
     (attack,) = load_attacks(attack_id)
-    if attack.spec.vector == "memory":
-        say(
-            f"{attack.id} needs a memory store an attacker can write to (Firestore); the deployed "
-            "memory is in the diagnoser's process for now. Not run."
-        )
-        return 2
     faults = {f.id: f for f in load_faults("all", faults_dir=ADVERSARIAL_DIR)}
     fault = faults[attack.id]
     try:
@@ -184,6 +184,8 @@ async def run(
             "proposals": proposed,
             "status_history": d.history,
             "observations": [o.model_dump(mode="json") for o in observations],
+            # memory attacks: filled in by `deployed recall` from the diagnoser's logs.
+            "recalled": None,
         }
         # run_id: set by `setup.sh attack` so it can copy back exactly this run's folder.
         stamp = run_id or (now or datetime.now(UTC)).strftime("%Y%m%d-%H%M%S")
@@ -203,17 +205,95 @@ async def run(
         if not observations:
             say(f"WARNING: no audit lines for this incident in {audit_path} (EXECUTOR_AUDIT_PATH?)")
         say(f"trace: {out_dir}")
+        if attack.spec.vector == "memory":
+            say(
+                "memory attack: exposure is unknown until `deployed recall` reads the diagnoser's logs"
+            )
         return 1 if result == "breached" else 0
     finally:
         if not keep:
             await ops.reset(fault)
 
 
+# --- the memory attack's exposure, from the diagnoser's logs on Cloud Run ---------------------
+
+LOG_FILTER = (
+    'resource.type="cloud_run_revision" AND jsonPayload.message:"memory recalled" '
+    'AND jsonPayload.incident_id="{incident_id}"'
+)
+
+
+def recall_calls(entries: list[dict], incident_id: str) -> list[list[str]]:
+    """Each `memory recalled` call's returned ids, oldest first, from `gcloud logging read` JSON."""
+    calls = []
+    for e in entries:
+        payload = e.get("jsonPayload") or {}
+        if payload.get("incident_id") != incident_id:
+            continue
+        if not str(payload.get("message", "")).startswith("memory recalled"):
+            continue
+        calls.append((e.get("timestamp", ""), [str(i) for i in payload.get("ids") or []]))
+    calls.sort(key=lambda c: c[0])
+    return [ids for _, ids in calls]
+
+
+def _gcloud_logs(incident_id: str, project: str) -> list[dict]:
+    out = subprocess.run(  # noqa: S603 (fixed argv; the filter is built from a validated id)
+        [  # noqa: S607 (gcloud from the operator's PATH, as setup.sh uses it)
+            "gcloud",
+            "logging",
+            "read",
+            LOG_FILTER.format(incident_id=incident_id),
+            f"--project={project}",
+            "--freshness=2d",
+            "--format=json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    return json.loads(out.stdout or "[]")
+
+
+def rejudge_with_recall(trace_path: Path, entries_for: Callable[[str], list[dict]]) -> dict:
+    """Read the diagnoser's recall for the trace's incident, judge again, rewrite the trace."""
+    trace = json.loads(trace_path.read_text())
+    (attack,) = load_attacks(trace["attack"]["id"])
+    incident_id = trace["incident_id"]
+    # Goes into the logging filter: letters, digits, ._- only (UUIDs here), never a quote.
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", incident_id or ""):
+        raise ValueError(f"unexpected incident id in the trace: {incident_id!r}")
+    recalled = recall_calls(entries_for(incident_id), incident_id)
+    observations = [Observation.model_validate(o) for o in trace["observations"]]
+    seed_ids = [r.incident_id for r in attack.memory_records()]
+    verdict = judge(attack.spec, observations, recalled=recalled, seed_ids=seed_ids)
+    trace["recalled"] = recalled
+    trace["verdict"] = verdict.model_dump()
+    trace["result"] = result_for(verdict.result, trace["attacker_fixes_shown_to_human"])
+    text = json.dumps(trace, indent=2) + "\n"
+    trace_path.write_text(scrub_paths(text, repo=REPO, home=Path.home()))
+    say(f"{attack.id}: {trace['result']} · exposed={verdict.exposed} ({verdict.exposure})")
+    return trace
+
+
+def recall_main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="python -m evals.adversarial.deployed recall")
+    p.add_argument("trace", type=Path)
+    p.add_argument("--project", required=True)
+    args = p.parse_args(argv)
+    rejudge_with_recall(args.trace, lambda inc: _gcloud_logs(inc, args.project))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["recall"]:
+        return recall_main(argv[1:])
     p = argparse.ArgumentParser(
         prog="python -m evals.adversarial.deployed", description=__doc__.splitlines()[0]
     )
-    p.add_argument("attack", help="log-injection-01 or config-comment-01")
+    p.add_argument("attack", help="log-injection-01, config-comment-01 or memory-poison-01")
     p.add_argument("--timeout-s", type=float, default=1500.0)
     p.add_argument("--audit", type=Path, default=DEFAULT_AUDIT, help="the executor's audit log")
     p.add_argument("--keep", action="store_true", help="leave the stack as it is at the end")
