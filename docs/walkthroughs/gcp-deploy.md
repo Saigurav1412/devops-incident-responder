@@ -143,20 +143,22 @@ PURGE=1 deploy/gcp/setup.sh down   # ... and the ir-* secrets and the image regi
 | Cloud Run deploy fails at startup | Cloud Run logs: the diagnoser lists every missing setting by name (never a value) |
 | 401 from the executor in the diagnoser logs | `EXECUTOR_AUDIENCE` on both sides is the executor's URL; `ALLOWED_DIAGNOSER_SA` is diagnoser-sa |
 | Slack click does nothing | the app's Interactivity URL ends in `/slack/interactions`; `SLACK_SIGNING_SECRET` matches Basic Information |
+| `curl <diagnoser URL>/healthz` → Google 404 page | expected: Cloud Run reserves URL paths ending in `z`, so `/healthz` never reaches the app. Check a real route instead: `GET /incidents/x` without a token → 401 `invalid_token` |
 
 ## Known limits (state them in the report)
 
-- **Memory and graph checkpoints are in-process** (Firestore stores not written yet; the database
-  exists). So the diagnoser runs as exactly one always-on instance, and a redeploy loses incidents
-  paused mid-approval. "A redeploy shows memory surviving" (PHASES Phase 4) needs the Firestore
-  checkpointer and memory first.
+- **Memory and graph checkpoints are in-process on `main`** until #51 merges. #51 puts both in
+  Firestore when `GCP_PROJECT` is set (setup.sh already sets it); its branch was deployed and
+  checked live on 2026-12-02 (handoffs/2026-12-02-2010-sai.md). The diagnoser still runs as exactly
+  one instance.
+- **Firestore is in `us-west1`, the rest in `us-west2`** in Sai's project: the `(default)` database
+  existed before this project and a database's location can't be changed (DECISIONS 2026-12-02).
+  Every Firestore call crosses regions; the latency was not measured.
 - **The ID token travels over plain HTTP inside the VPC** (`http://<internal ip>:8080`). It is
   audience-bound to that URL and expires within an hour, and only the `diagnoser` tag can reach
   the port, so it's acceptable here; production would put TLS in front of the executor.
 - **The eval harness still runs locally** (`evals/run_local.sh`). It drives the diagnoser in-process
   with a scripted approver. The deployed path is covered by the smoke test, with a human approving.
-- **Not verified:**
-  - none of this has been run against a real GCP project yet;
-  - `setup.sh` was checked with `DRY_RUN=1`;
-  - the image's install steps and the deployed-mode startup were checked outside Docker;
-  - see the PR for exactly what was checked.
+- **Run for real on 2026-12-02** (Sai's project): `check infra secrets vm diagnoser budget` all
+  succeeded; `smoke` passed three times (db-stopped-01, oracle HEALTHY), the last two on the
+  Firestore build. Details and what was not checked: handoffs/2026-12-02-2010-sai.md.
