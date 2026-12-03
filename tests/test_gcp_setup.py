@@ -505,6 +505,18 @@ def test_the_smoke_test_passes_only_when_the_oracle_says_healthy(capsys):
     assert ops.calls[-1] == "reset"  # reset afterwards
 
 
+def test_the_smoke_test_waits_through_an_open_incident(capsys):
+    # What the deployed diagnoser really sends while it works: outcome "open", not None.
+    running = {"outcome": "open", "waiting_for_approval": False, "hypotheses": [], "proposed": None}
+    waiting = {**WAITING, "outcome": "open"}
+    ops = FakeOps(healed=True)
+    http, seen = _diagnoser(ops, [running, waiting, DONE])
+    assert _run_smoke(ops, http) == 0
+    out = capsys.readouterr().out
+    assert "approve (or deny) the fix in Slack now" in out and "agent outcome: resolved" in out
+    assert seen.count(("GET", "/incidents/inc-1")) >= 3
+
+
 def test_an_agent_claim_without_a_healthy_oracle_fails():
     ops = FakeOps(healed=False)
     http, _ = _diagnoser(ops, [DONE])
