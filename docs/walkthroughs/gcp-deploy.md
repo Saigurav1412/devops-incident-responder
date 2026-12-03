@@ -149,10 +149,16 @@ PURGE=1 deploy/gcp/setup.sh down   # ... and the ir-* secrets and the image regi
 
 ## Known limits (state them in the report)
 
-- **Memory and graph checkpoints are in-process on `main`** until #51 merges. #51 puts both in
-  Firestore when `GCP_PROJECT` is set (setup.sh already sets it); its branch was deployed and
-  checked live on 2026-12-02 (handoffs/2026-12-02-2010-sai.md). The diagnoser still runs as exactly
-  one instance.
+- **Memory and graph checkpoints are in Firestore** when `GCP_PROJECT` is set (setup.sh sets it;
+  #51, checked live on 2026-12-02: handoffs/2026-12-02-2010-sai.md). The diagnoser still runs as
+  exactly one instance.
+- **One incident's state has to fit a 1 MiB Firestore document.** The whole observations list is
+  one document, so on Firestore the diagnoser keeps at most 9,614 bytes of each stdout and stderr
+  (default caps; local runs and evals keep `MAX_OUTPUT_BYTES`, 16 KiB). The worst case then
+  serializes to 922,660 bytes (`tests/test_firestore_stores.py`); real outputs are a few KiB.
+  Raising `MAX_TOOL_CALLS`/`MAX_REPLANS` lowers that cap, and caps that leave under 1 KiB are refused
+  at startup. Not covered: an LLM asking for argv near the contract maximum (32 × 512 chars) in
+  every call; that would end with `CheckpointTooLargeError` naming the channel, not a silent loss.
 - **Firestore is in `us-west1`, the rest in `us-west2`** in Sai's project: the `(default)` database
   existed before this project and a database's location can't be changed (DECISIONS 2026-12-02).
   Every Firestore call crosses regions; the latency was not measured.

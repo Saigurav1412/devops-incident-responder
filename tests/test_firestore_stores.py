@@ -174,3 +174,118 @@ def test_wiring_uses_firestore_only_when_a_gcp_project_is_set():
     assert cloud.checkpointer.serde._allowed_msgpack_modules == (
         contract_serializer()._allowed_msgpack_modules
     )
+
+
+# --- the 1 MiB Firestore document limit (Om's review of #51) -----------------------------------
+
+
+def _observation(i: int, out_bytes: int):
+    """A diagnostic as big as the output caps allow: full stdout and stderr, realistic argv."""
+    from datetime import UTC, datetime
+
+    from contracts import CommandResult, DiagnoseRequest, Observation
+
+    return Observation(
+        task_id=f"0d6f2c1e-7a4b-4c55-9b1e-{i:012d}",
+        skill="diagnose",
+        request=DiagnoseRequest(
+            incident_id="89a6d1ed-4506-459b-83c2-c6b8208a0708",
+            command=["docker", "logs", "--tail", "100", "ir-target-db-1"],
+        ),
+        state="completed",
+        # Not one repeated byte: msgpack doesn't compress, but be honest about it anyway.
+        result=CommandResult(
+            exit_code=1,
+            stdout=(f"line {i} " * out_bytes)[:out_bytes],
+            stderr=(f"err {i} " * out_bytes)[:out_bytes],
+            truncated=True,
+            duration_ms=1234,
+        ),
+        observed_at=datetime(2026, 12, 3, 6, 0, tzinfo=UTC),
+    )
+
+
+def _serialized_size(observations) -> int:
+    _type, data = contract_serializer().dumps_typed(observations)
+    return len(data)
+
+
+def test_the_largest_observations_list_fits_one_firestore_document():
+    from config import Settings
+    from diagnoser.wiring import (
+        OBSERVATION_OVERHEAD_BYTES,
+        diagnoser_output_cap,
+        firestore_output_cap,
+        max_observations,
+    )
+    from memory.checkpointer import MAX_VALUE_BYTES
+
+    s = Settings(_env_file=None, gcp_project="p")
+    n, cap = max_observations(s), diagnoser_output_cap(s)
+    assert n == 47 and cap == firestore_output_cap(s) < s.max_output_bytes  # the defaults
+    # The overhead the cap reserves really covers everything but the outputs.
+    assert _serialized_size([_observation(0, 0)]) < OBSERVATION_OVERHEAD_BYTES
+    # Worst case under these caps: every observation with full stdout and stderr.
+    assert _serialized_size([_observation(i, cap) for i in range(n)]) <= MAX_VALUE_BYTES
+    # And why the cap is needed: at MAX_OUTPUT_BYTES (16 KiB) the same list doesn't fit.
+    assert _serialized_size([_observation(i, s.max_output_bytes) for i in range(n)]) > (
+        MAX_VALUE_BYTES
+    )
+
+
+def test_the_output_cap_applies_only_with_firestore_and_follows_the_caps():
+    from config import Settings
+    from diagnoser.wiring import diagnoser_output_cap, firestore_output_cap
+
+    assert diagnoser_output_cap(Settings(_env_file=None)) == 16_384  # local: unchanged
+    small = Settings(_env_file=None, gcp_project="p", max_output_bytes=4_096)
+    assert diagnoser_output_cap(small) == 4_096  # a lower MAX_OUTPUT_BYTES still wins
+    more = Settings(_env_file=None, gcp_project="p", max_tool_calls=60)
+    assert firestore_output_cap(more) < firestore_output_cap(Settings(_env_file=None))
+
+
+def test_caps_too_high_for_firestore_are_refused_at_startup():
+    from diagnoser.wiring import startup_problems
+    from test_diagnoser_wiring import ENV
+    from test_diagnoser_wiring import settings as wiring_settings
+
+    huge = {"max_tool_calls": 500, "max_replans": 20}
+    assert startup_problems(wiring_settings(**huge), ENV) == []  # in-process: no document limit
+    (problem,) = startup_problems(wiring_settings(gcp_project="p", **huge), ENV)
+    assert "too high for Firestore checkpoints" in problem
+
+
+def test_the_deployed_diagnoser_trims_executor_output_to_the_cap():
+    from diagnoser.wiring import DEV_TOKEN_ENV, build_deps_from_settings, firestore_output_cap
+    from test_diagnoser_wiring import settings as wiring_settings
+
+    env = {DEV_TOKEN_ENV: "d" * 40}
+    cloud_settings = wiring_settings(gcp_project="p")
+    cloud = build_deps_from_settings(cloud_settings, env=env, docstore=InMemoryDocStore())
+    local = build_deps_from_settings(wiring_settings(), env=env)
+    assert cloud.deps.executor._max_output_bytes == firestore_output_cap(cloud_settings)
+    assert local.deps.executor._max_output_bytes == 16_384
+
+
+def test_a_value_too_big_for_firestore_is_refused_before_anything_is_written():
+    from langgraph.checkpoint.base import empty_checkpoint
+
+    from memory.checkpointer import MAX_VALUE_BYTES, CheckpointTooLargeError
+
+    docs = InMemoryDocStore()
+    s = saver(docs)
+    big = "x" * (MAX_VALUE_BYTES + 1)
+    checkpoint = empty_checkpoint()
+    checkpoint["channel_values"] = {"alert": "small", "observations": big}
+    config = {"configurable": {"thread_id": "t1", "checkpoint_ns": ""}}
+    versions = {"alert": "1", "observations": "1"}
+    with pytest.raises(CheckpointTooLargeError, match="channel 'observations'"):
+        s.put(config, checkpoint, {}, versions)
+    with pytest.raises(CheckpointTooLargeError, match="pending write to 'observations'"):
+        s.put_writes(
+            {"configurable": {**config["configurable"], "checkpoint_id": checkpoint["id"]}},
+            [("alert", "small"), ("observations", big)],
+            task_id="task-1",
+        )
+    # Not even the small values: no half-written checkpoint or task.
+    assert all(not col for col in docs.collections.values())
