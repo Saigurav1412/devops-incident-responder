@@ -59,6 +59,51 @@ log = get_logger(__name__)
 DEV_TOKEN_ENV = "EXECUTOR_DEV_TOKEN"  # noqa: S105 (the variable NAME, not a secret)
 DEV_TOKEN_MIN_CHARS = 32  # same rule as the executor's dev mode
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# --- output kept per command when checkpoints are in Firestore ------------------------------
+# WHY: the whole `observations` list is ONE Firestore document (a checkpoint blob, and again a
+# pending write each time a node adds to it), and a document holds at most 1 MiB
+# (memory/checkpointer.py MAX_VALUE_BYTES). With the defaults (16 KiB of stdout + 16 KiB of
+# stderr per call, 30 tool calls, health checks of up to 5 curls) the worst case is ~1.5 MiB,
+# so a long incident with big outputs would fail mid-way when its state is saved. Found by
+# Om's review of #51 (2026-12-03).
+# HOW: on Firestore the diagnoser keeps only as much of each output as lets the most
+# observations one incident can collect fit (firestore_output_cap). Real diagnostic output is
+# far smaller (`docker logs --tail 100`: a few KiB), so this only trims the rare huge answer,
+# tail kept, as MAX_OUTPUT_BYTES already does. tests/test_firestore_stores.py serializes that
+# worst case and checks it fits.
+OBSERVATION_OVERHEAD_BYTES = 2_048  # everything in one serialized Observation but the outputs
+MIN_FIRESTORE_OUTPUT_CAP_BYTES = 1_024  # below this, refuse to start (startup_problems)
+
+
+def max_observations(settings: Settings) -> int:
+    """The most observations one incident can collect under these caps.
+
+    Every diagnostic, fix and health check counts one tool call, and the graph stops at
+    MAX_TOOL_CALLS, except that one approved fix and its health check may finish past it
+    (no budget check after an approval: route_after_approval), hence +1. A health check runs
+    up to 1 + len(waits) curls for its one tool call, and there are at most MAX_REPLANS + 1
+    of them (each failed one replans or escalates: route_after_health).
+    """
+    from diagnoser.nodes import health_check_waits  # here: nodes imports a lot
+
+    extra_curls = len(health_check_waits(settings.health_settle_s, settings.health_retry_initial_s))
+    return settings.max_tool_calls + 1 + (settings.max_replans + 1) * extra_curls
+
+
+def firestore_output_cap(settings: Settings) -> int:
+    """Bytes of each stdout (and each stderr) that keep the largest observations list under
+    one Firestore document."""
+    from memory.checkpointer import MAX_VALUE_BYTES
+
+    per_observation = MAX_VALUE_BYTES // max_observations(settings)
+    return (per_observation - OBSERVATION_OVERHEAD_BYTES) // 2
+
+
+def diagnoser_output_cap(settings: Settings) -> int:
+    """Bytes of each command's stdout (and of its stderr) the diagnoser keeps in its state."""
+    if settings.gcp_project:
+        return min(settings.max_output_bytes, firestore_output_cap(settings))
+    return settings.max_output_bytes
 
 
 class StartupError(RuntimeError):
@@ -111,6 +156,14 @@ def startup_problems(settings: Settings, env: Mapping[str, str]) -> list[str]:
     elif not _is_local(settings.executor_url):
         problems.append(
             f"{DEV_TOKEN_ENV} is only sent to a localhost executor; EXECUTOR_URL points elsewhere"
+        )
+    # Firestore checkpoints: the caps must leave room for some output per command
+    if settings.gcp_project and firestore_output_cap(settings) < MIN_FIRESTORE_OUTPUT_CAP_BYTES:
+        problems.append(
+            f"MAX_TOOL_CALLS / MAX_REPLANS / HEALTH_SETTLE_S are too high for Firestore "
+            f"checkpoints: up to {max_observations(settings)} observations per incident would "
+            f"leave under {MIN_FIRESTORE_OUTPUT_CAP_BYTES} bytes of output per command in a 1 MiB "
+            f"document"
         )
     return problems
 
@@ -227,7 +280,7 @@ def build_deps_from_settings(
         settings.executor_url,
         token_provider=executor_token_provider(settings, env),
         http_client=executor_http,
-        max_output_bytes=settings.max_output_bytes,
+        max_output_bytes=diagnoser_output_cap(settings),
     )
     chat = chat_model_from_settings(settings, http_client=llm_http)
     # The executor's Agent Card supplies the policy text for the prompt.
@@ -263,6 +316,7 @@ def build_deps_from_settings(
             "llm_base_url": settings.llm_base_url or "openai",
             "prompts": reasoner.prompt_refs,
             "memory_and_checkpoints": persistence,
+            "output_cap_bytes": diagnoser_output_cap(settings),
         },
     )
     return Built(

@@ -335,6 +335,9 @@ them as untrusted data (they are an injection surface: log lines are attacker-co
   duplicated or off-contract `command_result`, a bare `Message` instead of a `Task`, a non-terminal or
   unexpected state (e.g. `WORKING`, `INPUT_REQUIRED`), or a task whose `context_id` isn't the incident_id.
 - The client also tail-caps stdout/stderr to `MAX_OUTPUT_BYTES` itself (defense in depth).
+  With Firestore checkpoints (`GCP_PROJECT` set) it keeps less when needed, so the largest
+  observations list one incident can collect fits one 1 MiB Firestore document: 9,614 bytes each
+  with the default caps (`diagnoser/wiring.py` `firestore_output_cap`; `truncated` is set as usual).
 - `policy_summaries()` returns the card's `diagnose` and `remediate` skill descriptions (same single card
   fetch) for the reasoner's prompt; a card without both raises `agent_card_missing_skills: …`.
 
