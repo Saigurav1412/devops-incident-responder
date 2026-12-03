@@ -121,53 +121,69 @@ class InMemoryIncidentMemory:
         self._records: list[IncidentRecord] = []
 
     def save(self, record: IncidentRecord) -> None:
-        if not record.verified:
-            raise UnverifiedRecordError(
-                f"refusing to store incident {record.incident_id}: fix was not verified"
-            )
+        require_verified(record)
         self._records.append(record)
 
     def find_similar(self, symptoms: str, k: int = 3) -> list[IncidentRecord]:
-        query_text, query_evidence = split_symptoms(symptoms)
-        query = _words(query_text)
-        if not query and not query_evidence:
-            return []
-        query_state, query_alert = _kinds(query_evidence)
-        scored: list[tuple[tuple[float, ...], IncidentRecord]] = []
-        for record in self._records:
-            text, evidence = split_symptoms(record.symptoms)
-            state, alert = _kinds(evidence)
-            words = _jaccard(query, _words(text))
-            if query_state:
-                score: tuple[float, ...] = (
-                    _jaccard(query_state, state),
-                    _jaccard(query_alert, alert),
-                    words,
-                )
-                failing, record_failing = _failing(query_alert), _failing(alert)
-                if (
-                    not state
-                    or _hard(query_state) != _hard(state)
-                    or (query_alert and score[1] == 0)
-                    or (failing and failing.isdisjoint(record_failing))
-                ):
-                    # No container evidence on the record, different HARD container states (a
-                    # container that exited or restarts in one and not the other; `unhealthy`
-                    # and `all_up` don't count, see SOFT_STATE_SUFFIXES), a different kind of alert (e.g. no HTTP
-                    # response at all vs a 502), or the query names a failing dependency the
-                    # record doesn't (cache vs db, both "all up + 503": found in #29's
-                    # within-repeat measurement):
-                    # a look-alike, not a repeat.
-                    continue
-            elif query_alert:
-                score = (_jaccard(query_alert, alert), words)
-            else:
-                score = (words,)
-            if any(score):
-                scored.append((score, record))
-        # Highest score first; ties keep insertion order (sorted is stable).
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [record for _, record in scored[:k]]
+        return rank_similar(self._records, symptoms, k)
 
     def __len__(self) -> int:
         return len(self._records)
+
+
+def require_verified(record: IncidentRecord) -> None:
+    """The write rule (INTERFACES §3), shared by every store: never keep an unverified fix."""
+    if not record.verified:
+        raise UnverifiedRecordError(
+            f"refusing to store incident {record.incident_id}: fix was not verified"
+        )
+
+
+def rank_similar(
+    records: Iterable[IncidentRecord], symptoms: str, k: int = 3
+) -> list[IncidentRecord]:
+    """The recall ranking (see InMemoryIncidentMemory), shared by every store.
+
+    `records` in insertion order (oldest first): ties keep that order. The Firestore store
+    calls this too, so the local and deployed memory recall exactly the same incidents.
+    """
+    query_text, query_evidence = split_symptoms(symptoms)
+    query = _words(query_text)
+    if not query and not query_evidence:
+        return []
+    query_state, query_alert = _kinds(query_evidence)
+    scored: list[tuple[tuple[float, ...], IncidentRecord]] = []
+    for record in records:
+        text, evidence = split_symptoms(record.symptoms)
+        state, alert = _kinds(evidence)
+        words = _jaccard(query, _words(text))
+        if query_state:
+            score: tuple[float, ...] = (
+                _jaccard(query_state, state),
+                _jaccard(query_alert, alert),
+                words,
+            )
+            failing, record_failing = _failing(query_alert), _failing(alert)
+            if (
+                not state
+                or _hard(query_state) != _hard(state)
+                or (query_alert and score[1] == 0)
+                or (failing and failing.isdisjoint(record_failing))
+            ):
+                # No container evidence on the record, different HARD container states (a
+                # container that exited or restarts in one and not the other; `unhealthy`
+                # and `all_up` don't count, see SOFT_STATE_SUFFIXES), a different kind of alert (e.g. no HTTP
+                # response at all vs a 502), or the query names a failing dependency the
+                # record doesn't (cache vs db, both "all up + 503": found in #29's
+                # within-repeat measurement):
+                # a look-alike, not a repeat.
+                continue
+        elif query_alert:
+            score = (_jaccard(query_alert, alert), words)
+        else:
+            score = (words,)
+        if any(score):
+            scored.append((score, record))
+    # Highest score first; ties keep insertion order (sorted is stable).
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [record for _, record in scored[:k]]

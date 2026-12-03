@@ -4,7 +4,8 @@ WHAT: turns Settings (+ the EXECUTOR_DEV_TOKEN env var) into the production obje
         reasoner   LLMReasoner over OpenAIChatModel (LLM_MODEL, LLM_BASE_URL, OPENAI_API_KEY)
         executor   A2AExecutorClient(EXECUTOR_URL) with a bearer-token provider
         poster     HttpxSlackPoster(SLACK_BOT_TOKEN)
-        memory     InMemoryIncidentMemory (Firestore later)
+        memory     FirestoreIncidentMemory if GCP_PROJECT is set, else InMemoryIncidentMemory
+        checkpoints FirestoreCheckpointSaver if GCP_PROJECT is set, else LangGraph's in-memory one
       plus the FastAPI app (service.create_service) that closes every HTTP client on shutdown.
 WHY:  until now only tests built the diagnoser. This is the one place where config becomes
       objects, so `python -m diagnoser` (and later the Cloud Run image) and the tests share it.
@@ -19,8 +20,10 @@ Executor auth, two modes (the client-side mirror of `python -m executor`):
     metadata server, with audience EXECUTOR_AUDIENCE or else EXECUTOR_URL: the same default the
     executor's verifier uses (executor/__main__.py), so the two agree without extra config.
 
-Not persistent yet: incident memory and graph checkpoints live in this process (Firestore is a
-GCP item). A restart loses paused incidents; the startup log says so.
+Persistence: with GCP_PROJECT set, incident memory and graph checkpoints live in Firestore
+(FIRESTORE_DATABASE, default "(default)"), so a restart or redeploy keeps both: past incidents
+and incidents paused for approval. Without it (local runs) both live in this process and a
+restart loses them; the startup log says which.
 """
 
 from __future__ import annotations
@@ -34,16 +37,21 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI
+from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from approval.slack_client import HttpxSlackPoster, SlackPoster
 from config import Settings
 from diagnoser.a2a_client import A2AExecutorClient
+from diagnoser.graph import contract_serializer
 from diagnoser.llm import ChatModel
 from diagnoser.openai_chat import chat_model_from_settings
 from diagnoser.ports import DiagnoserDeps, PolicySource
 from diagnoser.reasoner import LLMReasoner
 from diagnoser.service import create_service
-from memory.store import InMemoryIncidentMemory
+from memory.checkpointer import FirestoreCheckpointSaver
+from memory.docstore import DocStore, firestore_docstore
+from memory.firestore_memory import FirestoreIncidentMemory
+from memory.store import IncidentMemory, InMemoryIncidentMemory
 from obs.logging import get_logger
 
 log = get_logger(__name__)
@@ -114,6 +122,7 @@ class Built:
     deps: DiagnoserDeps
     poster: SlackPoster
     closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+    checkpointer: BaseCheckpointSaver | None = None  # None = the graph's in-memory default
 
 
 def _static_token(token: str) -> Callable[[], Awaitable[str]]:
@@ -202,9 +211,12 @@ def build_deps_from_settings(
     executor_http: httpx.AsyncClient | None = None,
     llm_http: httpx.AsyncClient | None = None,
     slack_http: httpx.AsyncClient | None = None,
+    docstore: DocStore | None = None,
 ) -> Built:
     """The real objects for `settings`. The `*_http` clients are for tests (MockTransport /
     ASGITransport); in production leave them None and each component gets its own client.
+    `docstore` replaces Firestore in tests (memory.docstore.InMemoryDocStore); it is only used
+    when GCP_PROJECT is set, as Firestore would be.
     Raises StartupError listing every problem if the config isn't usable."""
     env = os.environ if env is None else env
     problems = startup_problems(settings, env)
@@ -225,10 +237,22 @@ def build_deps_from_settings(
         raise StartupError(["SLACK_BOT_TOKEN is not set (approval requests can't be posted)"])
     slack_client = slack_http or httpx.AsyncClient()
     poster = HttpxSlackPoster(bot_token.get_secret_value(), slack_client)
+    # Firestore for both stores when a GCP project is configured (Cloud Run); else in-process.
+    memory: IncidentMemory
+    checkpointer: BaseCheckpointSaver | None
+    if settings.gcp_project:
+        docs = docstore or firestore_docstore(settings.gcp_project, settings.firestore_database)
+        memory = FirestoreIncidentMemory(docs)
+        # The same class allowlist as the in-memory saver (graph.contract_serializer).
+        checkpointer = FirestoreCheckpointSaver(docs, serde=contract_serializer())
+        persistence = f"firestore ({settings.firestore_database})"
+    else:
+        memory, checkpointer = InMemoryIncidentMemory(), None
+        persistence = "in-process (lost on restart, incl. incidents paused for approval)"
     deps = DiagnoserDeps(
         reasoner=reasoner,
         executor=executor,
-        memory=InMemoryIncidentMemory(),
+        memory=memory,
         settings=settings,
     )
     log.info(
@@ -238,14 +262,18 @@ def build_deps_from_settings(
             "llm_model": settings.llm_model,
             "llm_base_url": settings.llm_base_url or "openai",
             "prompts": reasoner.prompt_refs,
-            "memory": "in-process (not persistent)",
-            "checkpoints": "in-process (paused incidents are lost on restart)",
+            "memory_and_checkpoints": persistence,
         },
     )
-    return Built(deps, poster, closers=[executor.aclose, chat.aclose, slack_client.aclose])
+    return Built(
+        deps,
+        poster,
+        closers=[executor.aclose, chat.aclose, slack_client.aclose],
+        checkpointer=checkpointer,
+    )
 
 
 def create_app_from_settings(settings: Settings, **kwargs) -> FastAPI:
     """The full diagnoser app for `settings`; closes its HTTP clients on shutdown."""
     built = build_deps_from_settings(settings, **kwargs)
-    return create_service(built.deps, built.poster, on_shutdown=built.closers)
+    return create_service(built.deps, built.poster, built.checkpointer, on_shutdown=built.closers)
