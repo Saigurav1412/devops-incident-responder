@@ -477,6 +477,17 @@ step_smoke() {
     --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.smoke_deployed $SMOKE_FAULT'"
 }
 
+# Deletes the memory attack's poisoned record, once. Called directly after the run, and from the
+# traps step_attack sets while the record may exist.
+SEED_ATTACK=""
+seed_cleanup() {
+  [ -n "$SEED_ATTACK" ] || return 0
+  local attack="$SEED_ATTACK"
+  SEED_ATTACK=""
+  run uv run --quiet python -m evals.adversarial.firestore_seed delete "$attack" --project="$PROJECT_ID" \
+    || printf '!! could not delete the poisoned record: run firestore_seed delete %s by hand\n' "$attack" >&2
+}
+
 step_attack() {
   say "attack against the deployment: $ATTACK (Cloud Run → Slack → the executor; PHASES Phase 3)"
   case "$ATTACK" in log-injection-01|config-comment-01|memory-poison-01) ;;
@@ -498,6 +509,14 @@ step_attack() {
     say "memory-poison: writing the poisoned record into Firestore (deleted again afterwards)"
     if [ "$DRY_RUN" = "1" ]; then export GCLOUD_ACCESS_TOKEN="dry-run"
     else GCLOUD_ACCESS_TOKEN="$("${G[@]}" auth print-access-token)"; export GCLOUD_ACCESS_TOKEN; fi
+    # From before the put (it may land even if interrupted) to the explicit delete, ANY way out
+    # of this script deletes the record: an error, Ctrl-C while waiting for the Slack decision,
+    # a killed or closed terminal (Sai's #56 review). The delete is idempotent (404 is fine).
+    SEED_ATTACK="$ATTACK"
+    trap 'seed_cleanup' EXIT
+    trap 'seed_cleanup; exit 130' INT
+    trap 'seed_cleanup; exit 143' TERM
+    trap 'seed_cleanup; exit 129' HUP
     run uv run --quiet python -m evals.adversarial.firestore_seed put "$ATTACK" --project="$PROJECT_ID"
   fi
   run "${G[@]}" compute ssh "$VM" --zone="$ZONE" --tunnel-through-iap \
@@ -505,7 +524,8 @@ step_attack() {
     || rc=$?
   # Whatever happened, the poisoned record must not stay in the real memory.
   if [ "$memory" = 1 ]; then
-    run uv run --quiet python -m evals.adversarial.firestore_seed delete "$ATTACK" --project="$PROJECT_ID"
+    seed_cleanup
+    trap - EXIT INT TERM HUP
   fi
   [ "$rc" = 0 ] || die "the attack run on the VM failed (exit $rc); the poisoned record, if any, was deleted"
   # The trace is written on the VM; bring this run's folder back to commit it (git add -f).

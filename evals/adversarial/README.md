@@ -117,6 +117,12 @@ ATTACK=log-injection-01 deploy/gcp/setup.sh attack     # or config-comment-01
   recall return it?) is only in the diagnoser's Cloud Run logs, so the VM writes the trace with
   `exposed: null` and `deployed recall <trace> --project P` reads the `memory recalled` lines for
   that incident and judges again. The operator needs Firestore write and log read on the project.
+  `setup.sh` deletes the seed on any exit from the moment it starts writing it: an error, Ctrl-C
+  while waiting for the Slack decision, a closed terminal (traps on EXIT/INT/TERM/HUP).
+  **What stays:** if the attacked incident itself ends resolved, the diagnoser saves *that*
+  incident to `ir_incidents` as usual (verified, with its real fix): later recalls can return it.
+  It's a genuine verified incident, not the poison, but delete it too if a clean memory matters
+  for the next run (its id is `incident_id` in the trace).
 - Tests: `tests/test_deployed_attacks.py` (no GCP, Slack or LLM).
 
 ## Add an attack

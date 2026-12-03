@@ -14,7 +14,9 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import httpx
@@ -711,11 +713,8 @@ def test_the_memory_attack_seeds_firestore_runs_then_always_deletes_and_rejudges
     order = [cmds.index(c) for c in (put, ssh, delete, scp, recall)]
     assert order == sorted(order), cmds
     assert "--project=" in put and "--project=" in delete and "--project=" in recall
-    assert (
-        recall.split("recall ", 1)[1]
-        .split()[0]
-        .endswith("-attack-deployed-memory-poison-01/memory-poison-01.json")
-    )
+    # No whitespace splitting: the repo path may contain a space (Sai's is "Masters /...").
+    assert "-attack-deployed-memory-poison-01/memory-poison-01.json --project=" in recall
     # The access token is passed through the environment, never on a command line.
     assert not any("print-access-token" in c or "GCLOUD_ACCESS_TOKEN" in c for c in cmds)
 
@@ -755,6 +754,89 @@ def test_a_failed_attack_run_still_deletes_the_poisoned_record(tmp_path):
     assert "token=tok-123" in err[put:]  # the seeder got the token from the environment
     assert "compute scp" not in err and "deployed recall" not in err
     assert ssh >= 0
+    # Once (the fake uv's line): the trap is dropped after the explicit delete.
+    assert err.count("UV run --quiet python -m evals.adversarial.firestore_seed delete") == 1
+
+
+def _fake_tools(tmp_path, ssh_script):
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    (bin_dir / "gcloud").write_text(
+        "#!/bin/sh\n"
+        'echo "GCLOUD $*" >&2\n'
+        f'case "$*" in *print-access-token*) echo tok-123;; *"compute ssh"*) {ssh_script};; esac\n'
+        "exit 0\n"
+    )
+    (bin_dir / "uv").write_text('#!/bin/sh\necho "UV $*" >&2\nexit 0\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    return bin_dir
+
+
+@bash
+@pytest.mark.parametrize(
+    "sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP], ids=["INT", "TERM", "HUP"]
+)
+def test_interrupting_the_attack_still_deletes_the_poisoned_record(tmp_path, sig):
+    """Sai's #56 review: Ctrl-C (or a closed terminal) while waiting for the Slack decision."""
+    bin_dir = _fake_tools(tmp_path, "sleep 30")
+    cfg = tmp_path / "config.env"
+    cfg.write_text("".join(f"{k}={v}\n" for k, v in CONFIG.items()))
+    sec = tmp_path / "secrets.env"
+    sec.write_text("".join(f"{k}={v}\n" for k, v in PLANTED.items()))
+    log = tmp_path / "stderr.log"
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "DRY_RUN": "0",
+        "CONFIG_FILE": str(cfg),
+        "SECRETS_FILE": str(sec),
+        "OUT_DIR": str(tmp_path / "out"),
+        "ATTACK": "memory-poison-01",
+    }
+    with log.open("w") as err:
+        proc = subprocess.Popen(  # noqa: S603
+            ["bash", str(SETUP), "attack"],  # noqa: S607
+            env=env,
+            stderr=err,
+            stdout=subprocess.DEVNULL,
+            start_new_session=True,  # its own process group, as a terminal's foreground job
+        )
+        deadline = time.monotonic() + 20
+        while "compute ssh" not in log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert "compute ssh" in log.read_text(), log.read_text()
+        os.killpg(proc.pid, sig)  # what Ctrl-C / a closed terminal does: the whole group
+        code = proc.wait(timeout=20)
+    text = log.read_text()
+    assert code != 0
+    after = text.split("compute ssh", 1)[1]
+    # Counted on the fake uv's own line (the script also echoes each command with "+ ").
+    assert after.count("UV run --quiet python -m evals.adversarial.firestore_seed delete") == 1, (
+        text
+    )
+    assert "compute scp" not in after and "deployed recall" not in after
+
+
+@bash
+def test_a_failed_put_still_tries_to_delete(tmp_path):
+    # The put may have landed before it failed (a timeout after the write): clean up anyway.
+    bin_dir = _fake_tools(tmp_path, "exit 0")
+    (bin_dir / "uv").write_text(
+        '#!/bin/sh\necho "UV $*" >&2\ncase "$*" in *" put "*) exit 3;; esac\nexit 0\n'
+    )
+    r = _setup(
+        tmp_path,
+        "attack",
+        extra_env={
+            "ATTACK": "memory-poison-01",
+            "DRY_RUN": "0",
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        },
+    )
+    assert r.returncode != 0
+    assert "firestore_seed delete memory-poison-01" in r.stderr.split("firestore_seed put", 1)[1]
+    assert "compute ssh" not in r.stderr
 
 
 def test_the_other_attacks_never_touch_firestore():
