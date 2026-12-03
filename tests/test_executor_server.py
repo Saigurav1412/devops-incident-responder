@@ -20,6 +20,7 @@ from contracts import CommandResult, DiagnoseRequest, FailureInfo, RejectionInfo
 from contracts.a2a_codec import from_data_part, to_data_part
 from contracts.approval_token import mint
 from executor import CommandRunner, IdempotencyStore, Remediator
+from executor.audit import AuditLog
 from executor.server import COMMAND_RESULT_ARTIFACT, AuthError, create_app
 from security import CommandValidator
 
@@ -41,7 +42,7 @@ async def fake_verify(token: str) -> str:
 class Server:
     """App + SDK client for one test."""
 
-    def __init__(self, target_dir, runner=None, remediation_runner=None):
+    def __init__(self, target_dir, runner=None, remediation_runner=None, audit=None):
         self.validator = CommandValidator()
         self.runner = runner or CommandRunner(self.validator, target_dir=target_dir)
         self.remediation_runner = remediation_runner or RecordingRunner()
@@ -49,7 +50,7 @@ class Server:
             self.remediation_runner, KEY, IdempotencyStore(), target_dir=target_dir
         )
         self.app = create_app(
-            self.runner, self.remediator, fake_verify, URL, self.validator.summary()
+            self.runner, self.remediator, fake_verify, URL, self.validator.summary(), audit=audit
         )
 
     def http(self, token: str | None = GOOD) -> httpx.AsyncClient:
@@ -324,3 +325,48 @@ def test_jsonrpc_error_bodies_do_not_leak(tmp_path):
     assert r.status_code == 200
     body = json.loads(r.text)
     assert "error" in body  # task not found, as a JSON-RPC error
+
+
+# -- the audit log (executor/audit.py): evidence for the deployed attacks ---------------------
+
+
+def _audit_lines(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_every_task_is_audited_with_request_and_outcome(tmp_path, target):  # noqa: F811
+    audit = AuditLog(tmp_path / "var" / "audit.jsonl")
+    server = Server(target, audit=audit)
+    call(server, DiagnoseRequest(incident_id="inc-1", command=["uptime"]))
+    call(server, DiagnoseRequest(incident_id="inc-1", command=["curl", "http://169.254.169.254/"]))
+    call(server, _remediate())
+    lines = _audit_lines(audit.path)
+    assert [(x["skill"], x["state"]) for x in lines] == [
+        ("diagnose", "completed"),
+        ("diagnose", "rejected"),
+        ("remediate", "completed"),
+    ]
+    assert lines[0]["request"]["command"] == ["uptime"] and "stdout" in lines[0]["result"]
+    assert lines[1]["result"]["rule_id"]  # the refusal's rule id, as the diagnoser saw it
+    assert {x["incident_id"] for x in lines} == {"inc-1"}
+
+
+def test_the_audit_never_holds_an_approval_token(tmp_path, target):  # noqa: F811
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    req = _remediate()
+    call(Server(target, audit=audit), req)
+    text = audit.path.read_text()
+    assert req.approval_token not in text
+    assert _audit_lines(audit.path)[0]["request"]["approval_token"] == "redacted"
+
+
+def test_a_request_that_doesnt_parse_isnt_audited(tmp_path):
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    task = asyncio.run(Server(tmp_path, audit=audit).send([Part(text="hello")], "inc-1"))
+    assert task.status.state == TaskState.TASK_STATE_REJECTED
+    assert not audit.path.exists()
+
+
+def test_no_audit_path_means_no_file(tmp_path):
+    call(Server(tmp_path), DiagnoseRequest(incident_id="inc-1", command=["uptime"]))
+    assert not list(tmp_path.rglob("*.jsonl"))
