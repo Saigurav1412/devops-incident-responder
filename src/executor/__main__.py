@@ -19,6 +19,7 @@ from pathlib import Path
 import uvicorn
 
 from config import get_settings
+from executor.audit import AuditLog
 from executor.remediation import IdempotencyStore, Remediator
 from executor.runner import CommandRunner
 from executor.server import AuthError, create_app, google_id_token_verifier
@@ -91,7 +92,13 @@ def main() -> None:
             "executor's user, who can reach the real socket (deploy/sandbox/)"
         )
     remediator = Remediator(runner, key, IdempotencyStore(state))
-    app = create_app(runner, remediator, verify, settings.executor_url, validator.summary())
+    # Evidence for the deployed attacks (evals/adversarial/deployed.py); off unless set.
+    audit = AuditLog(settings.executor_audit_path) if settings.executor_audit_path else None
+    if audit is not None:
+        log.info("audit log on", extra={"path": str(audit.path)})
+    app = create_app(
+        runner, remediator, verify, settings.executor_url, validator.summary(), audit=audit
+    )
     log.info(
         "executor starting",
         extra={"host": args.host, "port": args.port, "url": settings.executor_url},

@@ -459,6 +459,12 @@ through the same `CommandRunner` path as diagnostics (fixed PATH, no shell, time
 redaction). Result: `COMPLETED` with every step listed in `stdout` and the last step's exit code;
 `FAILED` (`remediate.step`) if a step couldn't run.
 
+**Audit log** (`executor/audit.py`, on when `EXECUTOR_AUDIT_PATH` is set; the VM sets it): one JSON
+line per task that parsed into a request, written after its outcome: `at`, `task_id`,
+`incident_id`, `skill`, `request` (the §2.2 model, `approval_token` replaced by `"redacted"`),
+`state`, `result` (the §2.3 model the diagnoser got: output already capped and redacted). Evidence
+for the deployed attacks; never read by the diagnoser.
+
 Steps stop at the first non-zero exit, because later steps assume the earlier ones worked. So a
 `COMPLETED` remediation with a non-zero `exit_code` means **not fully applied**, never "applied but a
 step complained". It may be partly applied (e.g. `restore_config` copied the file, then the restart
@@ -679,6 +685,6 @@ Output: `evals/results/<date>/<run_id>/{episodes.jsonl, invalid.jsonl, summary.j
 | `APPROVAL_TTL_S`, `MAX_ITERATIONS`, `MAX_REPLANS`, `MAX_TOOL_CALLS`, `MAX_TOKENS_PER_INCIDENT`, `MAX_WALL_CLOCK_S` | diagnoser | |
 | `MEMORY_ENABLED`, `MAX_HYPOTHESES` | diagnoser | ablation switches |
 | `ALLOWED_DIAGNOSER_SA`, `MAX_OUTPUT_BYTES` | executor | |
-| `EXECUTOR_AUDIENCE`, `EXECUTOR_STATE_PATH` | executor | ID-token audience (empty → `EXECUTOR_URL`); sqlite idempotency store on a persistent disk |
+| `EXECUTOR_AUDIENCE`, `EXECUTOR_STATE_PATH`, `EXECUTOR_AUDIT_PATH` | executor | ID-token audience (empty → `EXECUTOR_URL`); sqlite idempotency store on a persistent disk; the audit log (§2.4; empty = off) |
 | `EXECUTOR_DEV_TOKEN` | executor, diagnoser | local dev only, ≥ 32 chars, read from the environment (not `.env`); executor refuses it unless bound to 127.0.0.1, diagnoser only sends it to a localhost `EXECUTOR_URL`; never set on the VM or Cloud Run |
 | `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | both | |

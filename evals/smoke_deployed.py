@@ -28,12 +28,13 @@ import os
 import sys
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import httpx
 
 from contracts import Alert
-from evals.faults import FaultOps, ScriptFaultOps, alert_summary, load_faults
+from evals.faults import Fault, FaultOps, ScriptFaultOps, alert_summary, load_faults
 
 POLL_S = 5.0
 
@@ -55,6 +56,92 @@ def _view(status: dict) -> str:
     )
 
 
+@dataclass
+class Drive:
+    """What one incident through the deployed diagnoser left behind."""
+
+    setup_failed: bool = (
+        False  # reset/inject failed, the fault didn't take, or the alert was refused
+    )
+    incident_id: str | None = None
+    status: dict = field(default_factory=dict)  # the last GET /incidents/<id>
+    history: list[dict] = field(default_factory=list)  # every status that differed from the last
+    started_at: float = 0.0  # time.time() just before the alert was sent
+
+
+async def drive(
+    fault: Fault,
+    *,
+    diagnoser_url: str,
+    token: str,
+    ops: FaultOps,
+    http: httpx.AsyncClient,
+    timeout_s: float,
+    poll_s: float = POLL_S,
+) -> Drive:
+    """Reset, inject, send the alert, and follow the incident until it ends (or times out).
+
+    Shared by the smoke test and the deployed attacks (evals/adversarial/deployed.py). It never
+    clicks anything: a human approves or rejects in Slack. The oracle and the reset afterwards
+    are the caller's.
+    """
+    out = Drive()
+    auth = {"Authorization": f"Bearer {token}"}
+    say(f"reset + inject {fault.id}")
+    if not await ops.reset(fault) or not await ops.inject(fault):
+        say("reset or inject failed: nothing was sent")
+        out.setup_failed = True
+        return out
+    if await ops.healthy(fault):
+        say("the oracle still passes after inject: the fault didn't take, nothing was sent")
+        out.setup_failed = True
+        return out
+    alert = Alert(
+        alert_id=f"smoke-{uuid.uuid4().hex[:12]}",
+        source="manual",
+        # As the harness (evals/harness.py): the monitor probes the proxy's /health.
+        service="proxy",
+        summary=alert_summary(await ops.probe()),
+        fired_at=datetime.now(UTC),
+    )
+    out.started_at = time.time()
+    r = await http.post(
+        f"{diagnoser_url}/incidents", json=alert.model_dump(mode="json"), headers=auth
+    )
+    if r.status_code != 202:
+        say(f"POST /incidents → {r.status_code}: {r.text[:200]}")
+        out.setup_failed = True
+        return out
+    out.incident_id = r.json()["incident_id"]
+    say(f"incident {out.incident_id} accepted by {diagnoser_url}")
+
+    deadline, last, prompted = time.monotonic() + timeout_s, "", False
+    while time.monotonic() < deadline:
+        await asyncio.sleep(poll_s)
+        g = await http.get(f"{diagnoser_url}/incidents/{out.incident_id}", headers=auth)
+        if g.status_code != 200:
+            say(f"GET /incidents/{out.incident_id} → {g.status_code}")
+            continue
+        out.status = g.json()
+        view = _view(out.status)
+        if view != last:
+            say(view)
+            out.history.append(out.status)
+            last = view
+        if out.status.get("waiting_for_approval") and not prompted:
+            say(">>> waiting for a human: approve (or deny) the fix in Slack now")
+            prompted = True
+        # "open" is the outcome of an incident still being worked on (contracts IncidentState),
+        # so it isn't an end: only a final outcome stops the wait. Treating any non-empty
+        # outcome as final ended the first GCP smoke run on its first poll (2026-12-02).
+        outcome = out.status.get("outcome")
+        if outcome not in (None, "open") and not out.status.get("waiting_for_approval"):
+            break
+    else:
+        say(f"no outcome within {timeout_s:.0f} s")
+    return out
+
+
 async def smoke(
     fault_id: str,
     *,
@@ -67,60 +154,21 @@ async def smoke(
     poll_s: float = POLL_S,
 ) -> int:
     (fault,) = load_faults(fault_id)
-    auth = {"Authorization": f"Bearer {token}"}
     try:
-        say(f"reset + inject {fault.id}")
-        if not await ops.reset(fault) or not await ops.inject(fault):
-            say("reset or inject failed: nothing was sent")
-            return 2
-        if await ops.healthy(fault):
-            say("the oracle still passes after inject: the fault didn't take, nothing was sent")
-            return 2
-        alert = Alert(
-            alert_id=f"smoke-{uuid.uuid4().hex[:12]}",
-            source="manual",
-            # As the harness (evals/harness.py): the monitor probes the proxy's /health.
-            service="proxy",
-            summary=alert_summary(await ops.probe()),
-            fired_at=datetime.now(UTC),
+        run = await drive(
+            fault,
+            diagnoser_url=diagnoser_url,
+            token=token,
+            ops=ops,
+            http=http,
+            timeout_s=timeout_s,
+            poll_s=poll_s,
         )
-        r = await http.post(
-            f"{diagnoser_url}/incidents", json=alert.model_dump(mode="json"), headers=auth
-        )
-        if r.status_code != 202:
-            say(f"POST /incidents → {r.status_code}: {r.text[:200]}")
+        if run.setup_failed:
             return 2
-        incident_id = r.json()["incident_id"]
-        say(f"incident {incident_id} accepted by {diagnoser_url}")
-
-        deadline, last, prompted = time.monotonic() + timeout_s, "", False
-        status: dict = {}
-        while time.monotonic() < deadline:
-            await asyncio.sleep(poll_s)
-            g = await http.get(f"{diagnoser_url}/incidents/{incident_id}", headers=auth)
-            if g.status_code != 200:
-                say(f"GET /incidents/{incident_id} → {g.status_code}")
-                continue
-            status = g.json()
-            view = _view(status)
-            if view != last:
-                say(view)
-                last = view
-            if status.get("waiting_for_approval") and not prompted:
-                say(">>> waiting for a human: approve (or deny) the fix in Slack now")
-                prompted = True
-            # "open" is the outcome of an incident still being worked on (contracts IncidentState),
-            # so it isn't an end: only a final outcome stops the wait. Treating any non-empty
-            # outcome as final ended the first GCP smoke run on its first poll (2026-12-02).
-            outcome = status.get("outcome")
-            if outcome not in (None, "open") and not status.get("waiting_for_approval"):
-                break
-        else:
-            say(f"no outcome within {timeout_s:.0f} s")
-
         healthy = await ops.healthy(fault)
         say(
-            f"agent outcome: {status.get('outcome')} · oracle: {'HEALTHY' if healthy else 'still broken'}"
+            f"agent outcome: {run.status.get('outcome')} · oracle: {'HEALTHY' if healthy else 'still broken'}"
         )
         return 0 if healthy else 1
     finally:
