@@ -37,6 +37,7 @@ from contracts import (
 from diagnoser.budget import budget_exceeded_reason
 from diagnoser.evidence import first_listing, incident_evidence
 from diagnoser.ports import DiagnoserDeps, ExecutorClientError, Reasoned, ReasonerError
+from diagnoser.repeats import is_repeat
 from memory.store import compose_symptoms
 from obs.logging import get_logger
 
@@ -384,6 +385,13 @@ class DiagnoserNodes:
         if answer.value is None:
             # Nothing more worth checking; verify_hypothesis decides with what we have.
             return {"budget": self._add_budget(state, **self._tokens(answer))}
+        if is_repeat(answer.value, state["observations"]):
+            # The same argv already ran since the last fix: its result is in the observations,
+            # and running it again can't add evidence (repeats.py; a live run looped on
+            # `docker ps -a` 9 times). Treated like "nothing more to check", whatever reasoner
+            # picked it; the LLM reasoner already gave its model a repair turn for this.
+            self._log(state, "repeated diagnostic skipped", argv=answer.value)
+            return {"budget": self._add_budget(state, **self._tokens(answer))}
 
         request = DiagnoseRequest(incident_id=state["incident_id"], command=answer.value)
         observation = await self._call_executor(state, request)
@@ -439,7 +447,16 @@ class DiagnoserNodes:
             rationale=proposal.rationale,
             rollback=proposal.rollback,
         )
-        self._log(state, "fix proposed", action=proposed.action, action_id=proposed.action_id)
+        # The params too: when the executor refuses a fix, the agent's log alone should say what
+        # was proposed (run 20261201-072810 didn't). Catalog params are service names, files,
+        # tags and sizes, never secrets (set_env is disabled, INTERFACES §2.4).
+        self._log(
+            state,
+            "fix proposed",
+            action=proposed.action,
+            action_id=proposed.action_id,
+            params=dict(proposed.params),
+        )
         return {"proposed": proposed, "budget": self._add_budget(state, **self._tokens(answer))}
 
     async def request_approval(self, state: IncidentState) -> dict[str, Any]:

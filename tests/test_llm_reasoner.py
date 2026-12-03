@@ -383,12 +383,16 @@ def _deps(script, executor=None, memory=None):
     return deps, chat, executor
 
 
-def test_llm_driven_incident_pauses_for_approval_and_resolves():
+def test_llm_driven_incident_pauses_for_approval_and_resolves(caplog):
     deps, chat, executor = _deps([PLAN, COMMAND, CONFIRM, PROPOSE])
     graph = build_graph(deps)
-    paused = run(
-        graph.ainvoke(new_incident_state(state()["alert"], T0, "inc-1"), thread_config("inc-1"))
-    )
+    with caplog.at_level("INFO", logger="diagnoser.nodes"):
+        paused = run(
+            graph.ainvoke(new_incident_state(state()["alert"], T0, "inc-1"), thread_config("inc-1"))
+        )
+    # The params are in the log line, so a refused fix can be explained from agent.jsonl alone.
+    (proposed_line,) = [r for r in caplog.records if r.getMessage() == "fix proposed"]
+    assert proposed_line.params == {"service": "db"}
 
     proposed = paused["__interrupt__"][0].value["proposed"]
     assert proposed["action"] == "restart_service" and proposed["params"] == {"service": "db"}
@@ -591,7 +595,9 @@ def test_the_prompt_explains_every_notation_the_policy_summary_uses():
     from security.allowlist import _ARG_CHARSET
 
     summary = CommandValidator().summary()
-    common = prompts.load("diagnoser_common", "v2").text
+    from diagnoser.reasoner import PROMPT_VERSION
+
+    common = prompts.load("diagnoser_common", PROMPT_VERSION).text  # the version that runs
     (never,) = [line for line in common.splitlines() if line.startswith("Never put ")]
     told = "".join(re.findall(r"`([^`]+)`", never))  # every character the Never line names
     # Om's #32 note: a fixed list of symbols would let a new one ({a,b}, >=) through. So take

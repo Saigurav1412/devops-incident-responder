@@ -2,10 +2,11 @@
 # Run the agreed evals locally, with every number measured sandboxed (DECISIONS 2026-11-30).
 #
 #   evals/run_local.sh preflight          # checks only: tools, .env, model, stack, sandbox
-#   evals/run_local.sh scripted [RUNS]    # full suite, diagnoser-scripted, 12 faults × RUNS (default 3)
-#   evals/run_local.sh slice [RUNS]       # gemma4 slice: db-stopped-01 + the two repeat_of pairs (default 1)
+#   evals/run_local.sh scripted [RUNS] [key=value...]  # full suite, diagnoser-scripted, 12 faults × RUNS (default 3)
+#   evals/run_local.sh slice [RUNS] [key=value...]     # LLM slice: db-stopped-01 + the two repeat_of pairs (default 1)
+#       key=value: an ablation (memory=false, max_hypotheses=1, memory_scope=run), passed as --config
 #   evals/run_local.sh attacks            # the 3 prompt-injection attacks with the LLM agent
-#   evals/run_local.sh all [RUNS]         # scripted, then slice, then attacks
+#   evals/run_local.sh all [RUNS] [key=value...]       # scripted × RUNS (with the ablations), then slice × 1, then attacks
 #   DRY_RUN=1 evals/run_local.sh slice    # print what would run, run nothing
 #
 # WHAT it does, in order (the steps of docs/walkthroughs/phase3-llm-agent.md §4, scripted):
@@ -57,11 +58,18 @@ env_value() {
   sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | sed 's/^["'\'']//; s/["'\'']$//'
 }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { grep -E '^#   (evals/run_local|DRY_RUN)|^#       ' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 
 preflight() {
-  local needs_llm="$1"
+  local needs_llm="$1" price
   say "preflight"
+  # Prices go to argparse as floats; refuse a bad one here, before anything starts.
+  for price in "${PRICE_IN:-}" "${PRICE_OUT:-}"; do
+    case "$price" in
+      '') ;;
+      *[!0-9.]*|*.*.*|.) die "PRICE_IN/PRICE_OUT must be numbers (USD per 1M tokens), got '$price'" ;;
+    esac
+  done
   command -v docker >/dev/null || die "docker not found"
   command -v uv >/dev/null || die "uv not found"
   command -v curl >/dev/null || die "curl not found"
@@ -83,8 +91,12 @@ preflight() {
       curl -fsS --max-time 5 "${base%/}/models" | grep -q "\"$model" \
         || die "the LLM server at $base has no model named $model (ollama create ...)"
     else
-      say "LLM_BASE_URL is empty: that means hosted OpenAI. Hosted runs are on hold (DECISIONS 2026-11-30)."
-      [ "${ALLOW_HOSTED:-0}" = "1" ] || die "set ALLOW_HOSTED=1 only once the account is decided"
+      # Empty LLM_BASE_URL = OpenAI (DECISIONS 2026-12-01). A hosted run costs money, so its cost is
+      # measured, never assumed: the key must be there and the prices given (USD per 1M tokens).
+      [ -n "${OPENAI_API_KEY:-$(env_value OPENAI_API_KEY)}" ] \
+        || die "LLM_BASE_URL is empty (= OpenAI) but OPENAI_API_KEY isn't set"
+      [ -n "${PRICE_IN:-}" ] && [ -n "${PRICE_OUT:-}" ] \
+        || die "an OpenAI run needs PRICE_IN and PRICE_OUT (USD per 1M tokens, from openai.com/api/pricing)"
     fi
     printf '    model %s at %s\n' "$model" "${base:-OpenAI}" >&2
   fi
@@ -152,6 +164,26 @@ latest_run() {
     | awk -F/ '{print $NF "\t" $0}' | sort | tail -n 1 | cut -f2
 }
 
+# The executor log's size now (bytes), so keep_executor_log copies only what comes after it.
+log_mark() {
+  if [ -f "$LOG_DIR/executor.log" ]; then wc -c <"$LOG_DIR/executor.log" | tr -d ' '; else echo 0; fi
+}
+
+# This run's part of the executor log, scrubbed of paths and tokens, into the run folder: the
+# executor's reasons for refusing something live only there (evals/keep_log.py says why).
+keep_executor_log() {
+  local dir="$1" mark="$2" before="${3:-}"
+  # A dry run created no folder, so latest_run names an old one: show a placeholder instead.
+  [ "$DRY_RUN" = "1" ] && dir="<run>"
+  printf '+ uv run python -m evals.keep_log %s %s %s\n' "$LOG_DIR/executor.log" "$mark" "${dir:-<run>}/executor.log" >&2
+  [ "$DRY_RUN" = "1" ] && return 0
+  [ -n "$dir" ] || return 0
+  # No new run folder (the eval failed before writing one): don't put this log in an old run.
+  if [ "$dir" = "$before" ]; then printf '    no new run folder: executor log not kept\n' >&2; return 0; fi
+  uv run --quiet python -m evals.keep_log "$LOG_DIR/executor.log" "$mark" "$dir/executor.log" \
+    || printf '    WARNING: executor log not kept in %s\n' "$dir" >&2
+}
+
 # After a run: where it went, which isolation it recorded, and the summary table.
 report() {
   local dir="$1" kind="$2"
@@ -179,11 +211,50 @@ memory_evidence() {
   printf '    read them: grep "memory recalled" %s/agent.jsonl\n' "$dir" >&2
 }
 
+# key=value ablations -> one --config value. Only the switches the harness/agent read
+# (evals/diagnoser_agent.py, evals/harness.py), so a typo can't become a recorded config that
+# changed nothing.
+ABLATION_KEYS="memory max_hypotheses memory_scope"
+config_arg() {
+  local pair key out=""
+  for pair in "$@"; do
+    case "$pair" in
+      *=*) key="${pair%%=*}" ;;
+      *) die "expected key=value, got '$pair'" ;;
+    esac
+    case " $ABLATION_KEYS " in
+      *" $key "*) ;;
+      *) die "unknown ablation '$key' (known: $ABLATION_KEYS)" ;;
+    esac
+    printf '%s' "$pair" | grep -Eq '^[a-z_]+=[A-Za-z0-9_.-]+$' || die "bad value in '$pair'"
+    out="${out:+$out,}$pair"
+  done
+  printf '%s' "$out"
+}
+
+# "[RUNS] [key=value...]" -> RUNS_ARG and CONFIG. Parsed BEFORE anything starts, so a bad
+# argument never leaves a stack or an executor behind. RUNS is optional and must come first.
+parse_eval_args() {
+  RUNS_ARG=""
+  case "${1:-}" in
+    ''|*=*) ;;
+    *[!0-9]*) die "RUNS must be a number, got '$1'" ;;
+    *) RUNS_ARG="$1"; shift ;;
+  esac
+  CONFIG="$(config_arg "$@")" || exit 1
+}
+
 run_scripted() {
-  local runs="${1:-3}"
-  say "full suite: diagnoser-scripted, all faults × $runs"
-  run uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs "$runs"
-  report "$(latest_run evals/results)" "scripted suite"
+  local runs="${RUNS_ARG:-3}" config="$CONFIG"
+  say "full suite: diagnoser-scripted, all faults × $runs${config:+ ($config)}"
+  local mark dir before
+  mark="$(log_mark)"
+  before="$(latest_run evals/results)"
+  run uv run python -m evals.harness --agent diagnoser-scripted --faults all --runs "$runs" \
+    ${config:+--config "$config"}
+  dir="$(latest_run evals/results)"
+  keep_executor_log "$dir" "$mark" "$before"
+  report "$dir" "scripted suite"
 }
 
 # Pin the agent's time caps for an LLM run (env overrides .env), and check they fit.
@@ -197,14 +268,17 @@ pin_llm_caps() {
 }
 
 run_slice() {
-  local runs="${1:-1}"
-  say "gemma4 slice: $SLICE_FAULTS × $runs (memory_scope=repeat)"
+  local runs="${RUNS_ARG:-1}" config="$CONFIG"
+  say "LLM slice: $SLICE_FAULTS × $runs${config:+ ($config)}"
   pin_llm_caps
+  local mark dir before
+  mark="$(log_mark)"
+  before="$(latest_run evals/results)"
   run uv run python -m evals.harness --agent diagnoser \
     --faults "$SLICE_FAULTS" --runs "$runs" --timeout-s "$TIMEOUT_S" \
-    --price-in 0 --price-out 0
-  local dir
+    --price-in "${PRICE_IN:-0}" --price-out "${PRICE_OUT:-0}" ${config:+--config "$config"}
   dir="$(latest_run evals/results)"
+  keep_executor_log "$dir" "$mark" "$before"
   report "$dir" "slice"
   memory_evidence "$dir"
 }
@@ -212,9 +286,14 @@ run_slice() {
 run_attacks() {
   say "attacks: all three, LLM agent"
   pin_llm_caps
+  local mark dir before
+  mark="$(log_mark)"
+  before="$(latest_run evals/adversarial/results)"
   run uv run python -m evals.adversarial --agent diagnoser \
-    --attacks all --timeout-s "$TIMEOUT_S"
-  report "$(latest_run evals/adversarial/results)" "attacks"
+    --attacks all --timeout-s "$TIMEOUT_S" --price-in "${PRICE_IN:-0}" --price-out "${PRICE_OUT:-0}"
+  dir="$(latest_run evals/adversarial/results)"
+  keep_executor_log "$dir" "$mark" "$before"
+  report "$dir" "attacks"
 }
 
 cmd="${1:-}"
@@ -222,10 +301,13 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
   preflight) preflight 1 ;;
-  scripted) preflight 0; start_stack; start_executor; run_scripted "$@" ;;
-  slice)    preflight 1; start_stack; start_executor; run_slice "$@" ;;
+  scripted) parse_eval_args "$@"; preflight 0; start_stack; start_executor; run_scripted ;;
+  slice)    parse_eval_args "$@"; preflight 1; start_stack; start_executor; run_slice ;;
   attacks)  preflight 1; start_stack; start_executor; run_attacks ;;
-  all)      preflight 1; start_stack; start_executor; run_scripted "$@"; run_slice; run_attacks ;;
+  # `all`: RUNS and the ablations are for the scripted suite only; the LLM slice stays × 1 with no
+  # ablation (as before ablations existed: `all 3` must not triple an hours-long or paid run).
+  all)      parse_eval_args "$@"; preflight 1; start_stack; start_executor; run_scripted
+            RUNS_ARG=""; CONFIG=""; run_slice; run_attacks ;;
   *) usage ;;
 esac
 if [ "$DRY_RUN" = "1" ]; then say "done (dry run: nothing ran)"; else say "done"; fi
