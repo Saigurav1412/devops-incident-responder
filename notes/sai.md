@@ -95,3 +95,9 @@
 - Verified by: live sandboxed runs on my Mac (gemma 3/5, gpt-5.4-mini 3/5, $0.40), `agent.jsonl` recall lines, 5 mutations on #37, dry runs of Om's scripts with fake gcloud/openssl and planted secrets, secrets grep against the real values.
 - Went wrong: my test data for recall was captured seconds into each fault, so it missed `api:unhealthy` (the live run found it); a PR claim (a mutation) was written before it was run (ran it after); `.env` stayed world-readable after `chmod` (caught when checking).
 - Learned: gpt-5.4-mini is ~30x faster than gemma4 but fails the same kinds of fault, so speed isn't correctness.
+
+## 2026-12-01 (to 23:16) — #49 repeat guard + prompts v3, reviews of #40–#48, #51 Firestore, Slack live
+- AI-generated (Claude Code): #49 (repeat guard, prompts v3, tests, results write-up), #51 (Firestore doc store, memory, checkpointer, tests, docs), the run and Slack test scripts (scratch), review drafts and PR comments (I chose what to post).
+- Verified by: live gpt-5.4-mini slice before/after (3/5 → 5/5, n=1), 1020 tests + 3 planted checkpointer bugs, CI, real Slack API calls, and one real Slack click loop on my Mac through a tunnel (approve → fix ran → replan → reject).
+- Went wrong: I wrote a duplicate of Om's ID-token + Dockerfile work before checking #41 (thrown away); a grep through a path with spaces scanned the whole disk (stopped); the first quick tunnel hit a rate limit; the handoff draft listed review verdicts from memory and two were wrong (fixed from the GitHub API).
+- Learned: the live Slack run proposed two wrong fixes in a row (api config, api restart, db down): the human approver is the real safety net, and Reject has to be easy.
