@@ -170,9 +170,15 @@ reject it.
 **LLM, measured:** gpt-5.4-mini, $0.40 for the 5-fault slice (458,315 tokens), from token counts
 × the list price. gemma4 runs are local ($0).
 
-**GCP, estimated** (not yet measured; `docs/walkthroughs/gcp-deploy.md` "Cost"): about
-$110/month while everything runs (VM ~$59, Cloud Run always-on ~$47, Cloud NAT ~$5), much less
-paused. **PENDING:** the measured cost of the days it ran, from the billing console.
+**LLM on the deployed system, measured** (Cloud Run logs, `evals/results/2026-12-03/sai-gcp-cost.md`):
+8 resolved incidents, median **10,475 tokens** (9,241–28,942), about **$0.01 per incident** on
+gpt-5.4-mini; the three attack incidents $0.0095–0.0261.
+
+**GCP, measured** (same file): the deployment ran **1.11 VM-hours** and **1.06 always-on Cloud Run
+hours** in total (2026-12-03), about **$0.17** at list price. The billing console shows **$3.15 of
+usage for the whole project for Dec 1–3, all covered by Education credits ($0.00 charged)**; that
+includes two older Cloud Run services in the same project. Running all week would be about
+**$27/week** at list price (VM $13.52, Cloud Run $12.10, NAT $1.08); paused, about $1/week.
 
 ---
 Sources for every number: the run folders linked above (`summary.md`, `episodes.jsonl`,
