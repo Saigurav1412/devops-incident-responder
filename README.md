@@ -61,13 +61,13 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Capability | Code | What it does |
 |---|---|---|
 | Planning + self-correction | [`src/diagnoser/graph.py:90`](src/diagnoser/graph.py#L90) `build_graph` | the LangGraph graph: recall → plan → diagnose → verify → replan or propose → approve → fix → health |
-| Planning + self-correction | [`src/diagnoser/nodes.py:344`](src/diagnoser/nodes.py#L344) `DiagnoserNodes.plan_hypotheses` | asks for up to MAX_HYPOTHESES hypotheses; ids are assigned in code |
-| Planning + self-correction | [`src/diagnoser/nodes.py:403`](src/diagnoser/nodes.py#L403) `DiagnoserNodes.verify_hypothesis` | assesses each hypothesis against the evidence |
-| Planning + self-correction | [`src/diagnoser/nodes.py:173`](src/diagnoser/nodes.py#L173) `apply_assessment` | code decides which status changes stand (a refuted hypothesis can't be revived) |
-| Planning + self-correction | [`src/diagnoser/nodes.py:144`](src/diagnoser/nodes.py#L144) `has_cause_evidence` | no fix without cause evidence since the last fix |
-| Planning + self-correction | [`src/diagnoser/nodes.py:683`](src/diagnoser/nodes.py#L683) `DiagnoserNodes.route_after_verify` | evidence contradicts the plan → replan; confirmed → propose; nothing left → escalate |
+| Planning + self-correction | [`src/diagnoser/nodes.py:345`](src/diagnoser/nodes.py#L345) `DiagnoserNodes.plan_hypotheses` | asks for up to MAX_HYPOTHESES hypotheses; ids are assigned in code |
+| Planning + self-correction | [`src/diagnoser/nodes.py:411`](src/diagnoser/nodes.py#L411) `DiagnoserNodes.verify_hypothesis` | assesses each hypothesis against the evidence |
+| Planning + self-correction | [`src/diagnoser/nodes.py:174`](src/diagnoser/nodes.py#L174) `apply_assessment` | code decides which status changes stand (a refuted hypothesis can't be revived) |
+| Planning + self-correction | [`src/diagnoser/nodes.py:145`](src/diagnoser/nodes.py#L145) `has_cause_evidence` | no fix without cause evidence since the last fix |
+| Planning + self-correction | [`src/diagnoser/nodes.py:691`](src/diagnoser/nodes.py#L691) `DiagnoserNodes.route_after_verify` | evidence contradicts the plan → replan; confirmed → propose; nothing left → escalate |
 | Planning + self-correction | [`src/diagnoser/budget.py:26`](src/diagnoser/budget.py#L26) `budget_exceeded_reason` | hard caps: iterations, tool calls, replans, tokens, wall clock |
-| Planning + self-correction | [`src/diagnoser/reasoner.py:383`](src/diagnoser/reasoner.py#L383) `LLMReasoner` | prompts in, strict Pydantic answers out; fenced untrusted data; repair turn, then a safe default |
+| Planning + self-correction | [`src/diagnoser/reasoner.py:385`](src/diagnoser/reasoner.py#L385) `LLMReasoner` | prompts in, strict Pydantic answers out; fenced untrusted data; repair turn, then a safe default |
 | Terminal control (sandboxed) | [`src/security/allowlist.py:284`](src/security/allowlist.py#L284) `CommandValidator.check` | default-deny argv grammar for read-only diagnostics (allowlist.yaml) |
 | Terminal control (sandboxed) | [`src/executor/runner.py:230`](src/executor/runner.py#L230) `CommandRunner.run_argv` | argv only, shell=False, timeout, output cap |
 | Terminal control (sandboxed) | [`src/executor/runner.py:155`](src/executor/runner.py#L155) `CommandRunner.sandbox_argv` | runs each diagnostic inside the ir-sandbox container |
@@ -75,21 +75,21 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Terminal control (sandboxed) | [`src/executor/socket_proxy.py:173`](src/executor/socket_proxy.py#L173) `SocketProxy` | filtering Docker socket proxy: checks the API calls a diagnostic turns into; denied ones never reach the daemon |
 | Terminal control (sandboxed) | [`src/executor/redact.py:58`](src/executor/redact.py#L58) `redact` | secrets in command output are redacted before the diagnoser sees them |
 | Terminal control (sandboxed) | [`src/executor/remediation.py:284`](src/executor/remediation.py#L284) `Remediator.remediate` | fixes from a fixed catalog only; gate order: known → enabled → approval token → params |
-| Human-in-the-loop (Slack) | [`src/diagnoser/nodes.py:454`](src/diagnoser/nodes.py#L454) `DiagnoserNodes.request_approval` | LangGraph interrupt: the graph pauses (checkpointed) until a human decides |
+| Human-in-the-loop (Slack) | [`src/diagnoser/nodes.py:462`](src/diagnoser/nodes.py#L462) `DiagnoserNodes.request_approval` | LangGraph interrupt: the graph pauses (checkpointed) until a human decides |
 | Human-in-the-loop (Slack) | [`src/approval/messages.py:47`](src/approval/messages.py#L47) `approval_message` | the Slack message: action, params, rationale, rollback, Approve / Reject |
 | Human-in-the-loop (Slack) | [`src/approval/slack_signature.py:55`](src/approval/slack_signature.py#L55) `verify_slack_request` | Slack v0 signature + timestamp window on every click |
 | Human-in-the-loop (Slack) | [`src/approval/handler.py:139`](src/approval/handler.py#L139) `SlackApprovalHandler.handle_interaction` | approver allowlist; ignores clicks for an old proposal or after the approval TTL; resumes the graph |
 | Human-in-the-loop (Slack) | [`src/contracts/approval_token.py:67`](src/contracts/approval_token.py#L67) `mint` | HMAC approval token bound to incident, action id, action and exact params, with expiry |
 | Human-in-the-loop (Slack) | [`src/contracts/approval_token.py:87`](src/contracts/approval_token.py#L87) `verify` | the executor's check: no remediation without a matching, unexpired token |
-| Long-term memory | [`src/diagnoser/nodes.py:296`](src/diagnoser/nodes.py#L296) `DiagnoserNodes.recall_memory` | recalls similar past incidents from the alert, before planning |
-| Long-term memory | [`src/diagnoser/nodes.py:312`](src/diagnoser/nodes.py#L312) `DiagnoserNodes._recall_with_evidence` | second recall once container states are known |
-| Long-term memory | [`src/diagnoser/nodes.py:610`](src/diagnoser/nodes.py#L610) `DiagnoserNodes.save_memory` | writes an incident only after check_health confirms the fix ran and the stack is healthy |
+| Long-term memory | [`src/diagnoser/nodes.py:297`](src/diagnoser/nodes.py#L297) `DiagnoserNodes.recall_memory` | recalls similar past incidents from the alert, before planning |
+| Long-term memory | [`src/diagnoser/nodes.py:313`](src/diagnoser/nodes.py#L313) `DiagnoserNodes._recall_with_evidence` | second recall once container states are known |
+| Long-term memory | [`src/diagnoser/nodes.py:618`](src/diagnoser/nodes.py#L618) `DiagnoserNodes.save_memory` | writes an incident only after check_health confirms the fix ran and the stack is healthy |
 | Long-term memory | [`src/memory/store.py:123`](src/memory/store.py#L123) `InMemoryIncidentMemory.save` | refuses unverified records (UnverifiedRecordError) |
-| Long-term memory | [`src/memory/store.py:130`](src/memory/store.py#L130) `InMemoryIncidentMemory.find_similar` | word overlap on symptoms + container-state evidence |
-| Multi-agent (A2A) | [`src/executor/server.py:294`](src/executor/server.py#L294) `build_agent_card` | the executor's Agent Card: diagnose + remediate skills, policy text generated from the enforced config |
-| Multi-agent (A2A) | [`src/executor/server.py:124`](src/executor/server.py#L124) `GuardMiddleware` | auth on every A2A request (Google ID token on GCP, dev token locally) |
-| Multi-agent (A2A) | [`src/executor/server.py:92`](src/executor/server.py#L92) `google_id_token_verifier` | checks audience and that the caller is the diagnoser's service account |
-| Multi-agent (A2A) | [`src/executor/server.py:215`](src/executor/server.py#L215) `IncidentAgentExecutor` | A2A task handler: routes diagnose / remediate |
+| Long-term memory | [`src/memory/store.py:127`](src/memory/store.py#L127) `InMemoryIncidentMemory.find_similar` | word overlap on symptoms + container-state evidence |
+| Multi-agent (A2A) | [`src/executor/server.py:324`](src/executor/server.py#L324) `build_agent_card` | the executor's Agent Card: diagnose + remediate skills, policy text generated from the enforced config |
+| Multi-agent (A2A) | [`src/executor/server.py:132`](src/executor/server.py#L132) `GuardMiddleware` | auth on every A2A request (Google ID token on GCP, dev token locally) |
+| Multi-agent (A2A) | [`src/executor/server.py:100`](src/executor/server.py#L100) `google_id_token_verifier` | checks audience and that the caller is the diagnoser's service account |
+| Multi-agent (A2A) | [`src/executor/server.py:226`](src/executor/server.py#L226) `IncidentAgentExecutor` | A2A task handler: routes diagnose / remediate |
 | Multi-agent (A2A) | [`src/diagnoser/a2a_client.py:169`](src/diagnoser/a2a_client.py#L169) `A2AExecutorClient` | the diagnoser's A2A client (the only way it touches the system) |
 | Multi-agent (A2A) | [`src/contracts/a2a_codec.py:31`](src/contracts/a2a_codec.py#L31) `to_data_part` | shared contracts encoded as A2A data parts, validated on both sides |
 | Evaluation | [`evals/harness.py:505`](evals/harness.py#L505) `main` | fault catalog × runs: inject, alert, approve (signed click), let the oracle judge |
