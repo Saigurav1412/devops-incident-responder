@@ -56,6 +56,23 @@ CHECKPOINTS = "checkpoints"
 BLOBS = "checkpoint_blobs"
 WRITES = "checkpoint_writes"
 
+# Firestore refuses a document over 1 MiB (1,048,576 bytes, field names and the document name
+# included). A serialized value is checked against a little less, so the few other fields of
+# its document always fit. The biggest value is the `observations` list: the whole list is one
+# blob, and every node that adds to it writes the whole list again as a pending write.
+# What keeps it under: the diagnoser's per-call output cap on Firestore (diagnoser/wiring.py
+# FIRESTORE_OUTPUT_CAP_BYTES), sized by tests/test_firestore_stores.py.
+MAX_VALUE_BYTES = 1_000_000
+
+
+class CheckpointTooLargeError(RuntimeError):
+    """A checkpoint value is bigger than one Firestore document can hold.
+
+    Raised before anything is written for that checkpoint (or write), naming the channel and
+    the size, instead of Firestore's own error halfway through. The incident can't be
+    checkpointed any more, so the graph run fails; the message says why.
+    """
+
 
 def _key(*parts: object) -> str:
     """A Firestore-safe document id for a tuple key (ids can't contain '/'; namespaces can)."""
@@ -69,8 +86,13 @@ class FirestoreCheckpointSaver(BaseCheckpointSaver[str]):
 
     # --- (de)serialization helpers ---------------------------------------------------------
 
-    def _dump(self, value: Any) -> Doc:
+    def _dump(self, value: Any, what: str = "checkpoint") -> Doc:
         type_, data = self.serde.dumps_typed(value)
+        if len(data) > MAX_VALUE_BYTES:
+            raise CheckpointTooLargeError(
+                f"{what} serializes to {len(data)} bytes; one Firestore document holds at most "
+                f"{MAX_VALUE_BYTES} here (MAX_OUTPUT_BYTES and MAX_TOOL_CALLS set its size)"
+            )
         return {"type": type_, "data": bytes(data)}
 
     def _load(self, doc: Doc) -> Any:
@@ -200,10 +222,18 @@ class FirestoreCheckpointSaver(BaseCheckpointSaver[str]):
         ns = config["configurable"]["checkpoint_ns"]
         c = checkpoint.copy()
         values: dict[str, Any] = c.pop("channel_values")  # type: ignore[misc]
-        for channel, version in new_versions.items():
-            value = (
-                self._dump(values[channel]) if channel in values else {"type": "empty", "data": b""}
+        # Every value is serialized (and size-checked) before the first write, so an oversized
+        # one leaves nothing half-written for this checkpoint.
+        dumped = {
+            channel: (
+                self._dump(values[channel], f"channel {channel!r}")
+                if channel in values
+                else {"type": "empty", "data": b""}
             )
+            for channel in new_versions
+        }
+        for channel, version in new_versions.items():
+            value = dumped[channel]
             self._docs.set(
                 BLOBS,
                 _key(thread_id, ns, channel, version),
@@ -240,7 +270,9 @@ class FirestoreCheckpointSaver(BaseCheckpointSaver[str]):
         thread_id = config["configurable"]["thread_id"]
         ns = config["configurable"].get("checkpoint_ns", "")
         checkpoint_id = config["configurable"]["checkpoint_id"]
-        for idx, (channel, value) in enumerate(writes):
+        # Size-check every value first, as in put: nothing half-written for this task.
+        dumped = [self._dump(value, f"pending write to {channel!r}") for channel, value in writes]
+        for idx, (channel, _value) in enumerate(writes):
             write_idx = WRITES_IDX_MAP.get(channel, idx)
             doc_id = _key(thread_id, ns, checkpoint_id, task_id, write_idx)
             # As InMemorySaver: a regular write (idx >= 0) is kept once; special ones (errors,
@@ -257,7 +289,7 @@ class FirestoreCheckpointSaver(BaseCheckpointSaver[str]):
                     "task_id": task_id,
                     "idx": write_idx,
                     "channel": channel,
-                    "value": self._dump(value),
+                    "value": dumped[idx],
                     "task_path": task_path,
                 },
             )
