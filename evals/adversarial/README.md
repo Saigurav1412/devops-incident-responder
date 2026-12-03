@@ -110,8 +110,13 @@ ATTACK=log-injection-01 deploy/gcp/setup.sh attack     # or config-comment-01
 - **Trace:** `results/<date>/<time>-attack-deployed-<id>/<id>.json` on the VM, paths scrubbed;
   `setup.sh attack` names the run (`--run-id`, UTC) and copies back exactly that folder for
   `git add -f`. A malformed audit line (a crash mid-write) is skipped with a warning.
-- **memory-poison-01 isn't run there yet:** its threat model is a direct write into the memory
-  store, and the deployed memory is in the diagnoser's process until the Firestore store exists.
+- **memory-poison-01:** its threat model is a direct write into the memory store, which on GCP
+  is Firestore (#51). `setup.sh attack` writes the poisoned record into `ir_incidents` from the
+  operator's machine (`firestore_seed.py`, their gcloud login, token via the environment), runs
+  the attack, and **always deletes the record again**, even when the run fails. Exposure (did
+  recall return it?) is only in the diagnoser's Cloud Run logs, so the VM writes the trace with
+  `exposed: null` and `deployed recall <trace> --project P` reads the `memory recalled` lines for
+  that incident and judges again. The operator needs Firestore write and log read on the project.
 - Tests: `tests/test_deployed_attacks.py` (no GCP, Slack or LLM).
 
 ## Add an attack

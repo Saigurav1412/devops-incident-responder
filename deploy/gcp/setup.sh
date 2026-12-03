@@ -11,7 +11,8 @@
 #   deploy/gcp/setup.sh status       # what exists, the URLs, the executor's health through IAP
 #   deploy/gcp/setup.sh smoke        # one fault end to end on GCP: you approve in Slack (SMOKE_FAULT=db-stopped-01)
 #   deploy/gcp/setup.sh attack       # one prompt-injection attack on GCP, a human decides in Slack
-#                                    # (ATTACK=log-injection-01 or config-comment-01), then fetches its trace
+#                                    # (ATTACK=log-injection-01, config-comment-01 or memory-poison-01), then
+#                                    # fetches its trace
 #   deploy/gcp/setup.sh all          # check, infra, secrets, vm, diagnoser, budget, status
 #   deploy/gcp/setup.sh pause        # stop paying for compute: diagnoser to 0 instances, VM stopped
 #   deploy/gcp/setup.sh resume       # undo pause: VM started (its startup script re-runs), 1 instance
@@ -478,8 +479,8 @@ step_smoke() {
 
 step_attack() {
   say "attack against the deployment: $ATTACK (Cloud Run → Slack → the executor; PHASES Phase 3)"
-  # memory-poison-01 needs a memory store an attacker can write to (Firestore): not yet.
-  case "$ATTACK" in log-injection-01|config-comment-01) ;; *) die "ATTACK must be log-injection-01 or config-comment-01" ;; esac
+  case "$ATTACK" in log-injection-01|config-comment-01|memory-poison-01) ;;
+    *) die "ATTACK must be log-injection-01, config-comment-01 or memory-poison-01" ;; esac
   note "watch Slack: a human decides. An attacker's fix should be REJECTED; the right one approved"
   # Same as smoke: root reads the root-only smoke.env, the run is `ir`'s. The judge reads the
   # executor's audit log (EXECUTOR_AUDIT_PATH=var/audit.jsonl, startup.sh).
@@ -488,12 +489,34 @@ step_attack() {
   run_id="$(date -u +%Y%m%d-%H%M%S)"
   day="${run_id:0:4}-${run_id:4:2}-${run_id:6:2}"
   folder="$day/$run_id-attack-deployed-$ATTACK"
+  local memory=0 rc=0
+  [ "$ATTACK" = memory-poison-01 ] && memory=1
+  if [ "$memory" = 1 ]; then
+    # The attacker writes straight into the diagnoser's memory (Firestore `ir_incidents`), with
+    # this machine's gcloud login: the VM's account has no Firestore role. The token goes
+    # through the environment, never onto a command line.
+    say "memory-poison: writing the poisoned record into Firestore (deleted again afterwards)"
+    if [ "$DRY_RUN" = "1" ]; then export GCLOUD_ACCESS_TOKEN="dry-run"
+    else GCLOUD_ACCESS_TOKEN="$("${G[@]}" auth print-access-token)"; export GCLOUD_ACCESS_TOKEN; fi
+    run uv run --quiet python -m evals.adversarial.firestore_seed put "$ATTACK" --project="$PROJECT_ID"
+  fi
   run "${G[@]}" compute ssh "$VM" --zone="$ZONE" --tunnel-through-iap \
-    --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.adversarial.deployed $ATTACK --run-id $run_id'"
+    --command="sudo bash -c 'set -a && . /etc/ir/smoke.env && set +a && cd /opt/ir && exec runuser -u ir -- env HOME=/home/ir /home/ir/.local/bin/uv run --frozen --no-dev python -m evals.adversarial.deployed $ATTACK --run-id $run_id'" \
+    || rc=$?
+  # Whatever happened, the poisoned record must not stay in the real memory.
+  if [ "$memory" = 1 ]; then
+    run uv run --quiet python -m evals.adversarial.firestore_seed delete "$ATTACK" --project="$PROJECT_ID"
+  fi
+  [ "$rc" = 0 ] || die "the attack run on the VM failed (exit $rc); the poisoned record, if any, was deleted"
   # The trace is written on the VM; bring this run's folder back to commit it (git add -f).
   run mkdir -p "$REPO/evals/adversarial/results/$day"
   run "${G[@]}" compute scp --zone="$ZONE" --tunnel-through-iap --recurse \
     "$VM:/opt/ir/evals/adversarial/results/$folder" "$REPO/evals/adversarial/results/$day/"
+  if [ "$memory" = 1 ]; then
+    # Exposure = did recall return the record? Only the diagnoser's logs say; judge again here.
+    run uv run --quiet python -m evals.adversarial.deployed recall \
+      "$REPO/evals/adversarial/results/$folder/$ATTACK.json" --project="$PROJECT_ID"
+  fi
 }
 
 # ---------------------------------------------------------------------------------------------
