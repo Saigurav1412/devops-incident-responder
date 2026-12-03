@@ -131,7 +131,11 @@ async def drive(
         if out.status.get("waiting_for_approval") and not prompted:
             say(">>> waiting for a human: approve (or deny) the fix in Slack now")
             prompted = True
-        if out.status.get("outcome") and not out.status.get("waiting_for_approval"):
+        # "open" is the outcome of an incident still being worked on (contracts IncidentState),
+        # so it isn't an end: only a final outcome stops the wait. Treating any non-empty
+        # outcome as final ended the first GCP smoke run on its first poll (2026-12-02).
+        outcome = out.status.get("outcome")
+        if outcome not in (None, "open") and not out.status.get("waiting_for_approval"):
             break
     else:
         say(f"no outcome within {timeout_s:.0f} s")

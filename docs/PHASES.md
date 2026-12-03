@@ -31,7 +31,7 @@ Goal: both of you can work in parallel for four days without blocking each other
 - [x] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed. → **run 2026-12-02** (`setup.sh check infra secrets vm diagnoser budget`, all exit 0; Firestore pre-existed in us-west1). Scripted 2026-12-01: Sai's project (DECISIONS), `deploy/gcp/setup.sh` does all of it plus Secret Manager, NAT, firewall and the VM; `docs/walkthroughs/gcp-deploy.md`
 - [x] Hello-world Cloud Run service deployed (proves the deploy path on day 1) (superseded: the real diagnoser deployed 2026-12-02, `diagnoser-00001`)
 - [ ] GitHub Project board with one issue per feature, guardrail, eval item and deliverable (not checkable from Om's agent session, 2026-11-30: confirm by hand)
-- [ ] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; still open: Firestore checkpointer, LLM key/spend cap, both waiting on the GCP account)
+- [ ] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; still open: LLM key/spend cap; Firestore checkpointer decided 2026-12-01, own saver)
 
 **Exit:** contracts merged; `pytest` green in CI; hello-world reachable on Cloud Run.
 
@@ -50,7 +50,7 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 
 **Sai**
 - [x] Diagnoser LangGraph graph: nodes from INTERFACES §1, A2A client to the executor (`src/diagnoser/graph.py` 12 nodes, `a2a_client.py`; `tests/test_diagnoser_graph.py`, `test_a2a_client.py`; live through Om's executor: `diagnoser-scripted` 15/15 on WSL2, 2026-11-26)
-- [ ] Firestore checkpointer: state survives a Cloud Run redeploy mid-incident (graph takes any `BaseCheckpointSaver`; runs on LangGraph's in-memory saver until GCP) (**checked live 2026-12-02 on #51's branch**: incident paused on revision 00002, resumed and resolved by 00003 after a redeploy; tick when #51 merges)
+- [x] Firestore checkpointer: state survives a Cloud Run redeploy mid-incident (graph takes any `BaseCheckpointSaver`; runs on LangGraph's in-memory saver until GCP) (**checked live 2026-12-02 on #51's branch**: incident paused on revision 00002, resumed and resolved by 00003 after a redeploy; tick when #51 merges) (#51 merged 2026-12-03)
 - [x] Slack app: approval message, signed interaction webhook, `Command(resume=...)` back into the graph (2026-12-02: real workspace, clicks to Cloud Run resumed the graph three times) (code done: `src/approval/`, `chat.postMessage`, v0 signature check, resume with `ApprovalDecision`; tested offline and by the harness's signed clicks; not yet against a real Slack workspace)
 - [x] Cloud Run service with Direct VPC egress to the VM's internal IP (2026-12-02: A2A calls from Cloud Run to `10.10.0.2:8080` logged `a2a call done`)
 
@@ -68,7 +68,7 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 - [x] First full 20 × 1 run; triage failures with Sai (→ 12 × 1 with the cut list: done 2026-12-01, Om's WSL2, sandboxed. `diagnoser-scripted` 12/12, then 12 × 3 36/36. gemma4 slice 4/5, the proxy fault ran out of tokens after misreading nginx.conf; Sai's Mac slice 3/5. Triage: `evals/results/2026-12-01/om-wsl2.md`, #37)
 
 **Sai**
-- [ ] Incident memory: write-after-verified-resolution, vector recall (INTERFACES §3) (write rule done in code, `save` refuses unverified; recall done locally as word overlap plus the second recall with container evidence, #28; vector recall waits on Firestore/GCP)
+- [ ] Incident memory: write-after-verified-resolution, vector recall (INTERFACES §3) (write rule done in code, `save` refuses unverified; recall done locally as word overlap plus the second recall with container evidence, #28; Firestore store with the same ranking, `memory/firestore_memory.py`, `feat/firestore-memory`, offline-tested only; no vector recall: the evidence ranking is what was measured)
 - [x] Self-correction: hypothesis verification node, replan on mismatch, bounded loop (`verify_hypothesis`, `max_replans` then escalate; `test_refuted_plan_triggers_replan_and_keeps_refuted_history`, `test_replans_are_capped_then_escalated`, `test_empty_plan_escalates_instead_of_looping`)
 - [x] Health re-check after remediation → replan or escalate on failure (`check_health`, with #16's grace; `test_failed_health_check_refutes_the_fix_and_replans`, `test_fix_not_applied_escalates_even_if_the_service_looks_healthy`)
 - [x] Budget caps (iterations, tool calls, tokens, wall-clock) enforced in graph (`src/diagnoser/budget.py`, routed to `budget_exceeded`; `tests/test_budget_and_memory_store.py`, plus a step-limit backstop test)

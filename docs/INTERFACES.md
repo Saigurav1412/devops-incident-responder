@@ -489,7 +489,11 @@ class IncidentMemory(Protocol):
     def find_similar(self, symptoms: str, k: int = 3) -> list[IncidentRecord]: ...
 ```
 
-- Store: Firestore collection `incidents`, vector search on `embedding`.
+- Store: with `GCP_PROJECT` set, Firestore collection `ir_incidents` (doc id = `incident_id`, fields =
+  the record as JSON; `memory/firestore_memory.py`); otherwise in-process (`memory/store.py`). Both
+  rank with the same function (`memory.store.rank_similar`, evidence first, see below); no vector
+  search, `embedding` stays empty. A stored document that doesn't validate, or isn't `verified`,
+  is skipped on read.
 - **Write rule:** only `save_memory` writes, only after `check_health` passed, so records are
   `verified=True`. Nothing an LLM says during an incident is written directly.
 - **Read rule:** recalled records go into the prompt inside a data block marked untrusted, and a
