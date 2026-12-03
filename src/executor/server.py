@@ -56,8 +56,16 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from contracts import CommandResult, DiagnoseRequest, ExecutorRequest, FailureInfo, RejectionInfo
+from contracts import (
+    CommandResult,
+    DiagnoseRequest,
+    ExecutorRequest,
+    FailureInfo,
+    RejectionInfo,
+    RemediateRequest,
+)
 from contracts.a2a_codec import CodecError, from_data_part_as, to_data_part
+from executor.audit import AuditLog
 from executor.remediation import Remediator
 from executor.runner import CommandRunner, RunOutcome
 from obs.logging import get_logger
@@ -208,14 +216,21 @@ class GuardMiddleware:
 # ---------------------------------------------------------------------------------------------
 
 
+ExecutorRequestModel = DiagnoseRequest | RemediateRequest
+
+
 def _reject(rule_id: str, reason: str) -> RunOutcome:
     return RunOutcome("rejected", RejectionInfo(reason=reason, rule_id=rule_id), rule_id)
 
 
 class IncidentAgentExecutor(AgentExecutor):
-    def __init__(self, runner: CommandRunner, remediator: Remediator) -> None:
+    def __init__(
+        self, runner: CommandRunner, remediator: Remediator, audit: AuditLog | None = None
+    ) -> None:
         self.runner = runner
         self.remediator = remediator
+        # Optional: one line per task that parsed into a contract request (executor/audit.py).
+        self.audit = audit
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         # Step 1: the Task must exist before any status update.
@@ -223,11 +238,19 @@ class IncidentAgentExecutor(AgentExecutor):
             new_task(context.task_id, context.context_id, TaskState.TASK_STATE_SUBMITTED)
         )
         updater = TaskUpdater(event_queue, context.task_id, context.context_id)
+        request = None
         try:
-            outcome = await self._handle(context)
+            request, outcome = await self._handle(context)
         except Exception:  # noqa: BLE001 — never let exception text reach the caller
             log.exception("executor error", extra={"task_id": context.task_id})
             outcome = RunOutcome("failed", FailureInfo(reason="internal_error"), "a2a.internal")
+        if self.audit is not None and request is not None:
+            self.audit.record(
+                task_id=context.task_id,
+                request=request,
+                state=outcome.state,
+                result=outcome.result,
+            )
         await self._publish(updater, outcome, context)
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
@@ -239,27 +262,34 @@ class IncidentAgentExecutor(AgentExecutor):
             )
         )
 
-    async def _handle(self, context: RequestContext) -> RunOutcome:
+    async def _handle(
+        self, context: RequestContext
+    ) -> tuple[ExecutorRequestModel | None, RunOutcome]:
+        """(the parsed request or None if it didn't parse, the outcome)."""
         message = context.message
         if message is None or len(message.parts) != 1:
-            return _reject("a2a.bad_request", "send exactly one JSON data part")
+            return None, _reject("a2a.bad_request", "send exactly one JSON data part")
         # Steps 2–3.
         try:
             request = from_data_part_as(message.parts[0], ExecutorRequest)
         except CodecError as exc:
-            return _reject("a2a.bad_request", str(exc))
+            return None, _reject("a2a.bad_request", str(exc))
         except ValidationError as exc:
             # Field locations and messages only; never echo the values back.
             problems = "; ".join(
                 f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:5]
             )
-            return _reject("a2a.bad_request", f"request doesn't match the contract: {problems}")
+            return None, _reject(
+                "a2a.bad_request", f"request doesn't match the contract: {problems}"
+            )
         if context.context_id != request.incident_id:
-            return _reject("a2a.context_mismatch", "message context_id must equal incident_id")
+            return request, _reject(
+                "a2a.context_mismatch", "message context_id must equal incident_id"
+            )
         # Step 4.
         if isinstance(request, DiagnoseRequest):
-            return await self.runner.diagnose(request)
-        return await self.remediator.remediate(request)
+            return request, await self.runner.diagnose(request)
+        return request, await self.remediator.remediate(request)
 
     @staticmethod
     async def _publish(updater: TaskUpdater, outcome: RunOutcome, context: RequestContext) -> None:
@@ -351,12 +381,13 @@ def create_app(
     verify: TokenVerifier,
     url: str,
     diagnose_summary: str,
+    audit: AuditLog | None = None,
 ) -> Starlette:
     # A minimal test runner has no `isolation`: it isolates nothing, so "none" is honest.
     isolation = getattr(runner, "isolation", "none")
     card = build_agent_card(url, diagnose_summary, remediator.summary(), isolation=isolation)
     handler = DefaultRequestHandler(
-        IncidentAgentExecutor(runner, remediator), InMemoryTaskStore(), card
+        IncidentAgentExecutor(runner, remediator, audit), InMemoryTaskStore(), card
     )
 
     async def healthz(_: Request) -> JSONResponse:
