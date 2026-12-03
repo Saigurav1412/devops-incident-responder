@@ -331,10 +331,14 @@ def test_empty_plan_escalates_instead_of_looping():
 
 
 def undecided_reasoner(tokens: int = 0) -> ScriptedReasoner:
-    """Never confirms or refutes, so only a budget cap can end the incident."""
+    """Never confirms or refutes, so only a budget cap can end the incident.
+
+    Each command is different (`--tail 1`, `--tail 2`, ...): an identical one would be skipped as
+    a repeat (diagnoser/repeats.py) and never reach the tool-call cap.
+    """
     return ScriptedReasoner(
         plans=[[hyp("maybe")]],
-        commands=[LOGS_CMD],
+        commands=[["docker", "logs", "--tail", str(n), "ir-target-api-1"] for n in range(1, 60)],
         assessments=[[hyp("maybe")]],
         tokens_per_call=tokens,
     )

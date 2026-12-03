@@ -5,11 +5,11 @@ up as a reviewable diff and each eval run can record which version it used. Owne
 
 | File | Used by | Placeholders |
 |---|---|---|
-| `diagnoser_common.v2.md` | every diagnoser call (system message) | `{diagnose_policy}`, `{remediate_policy}` |
-| `diagnoser_planner.v2.md` | `Reasoner.plan` | `{max_hypotheses}` |
-| `diagnoser_commander.v2.md` | `Reasoner.next_command` | none |
-| `diagnoser_assessor.v2.md` | `Reasoner.assess` | none |
-| `diagnoser_proposer.v2.md` | `Reasoner.propose` | none |
+| `diagnoser_common.v3.md` | every diagnoser call (system message) | `{diagnose_policy}`, `{remediate_policy}` |
+| `diagnoser_planner.v3.md` | `Reasoner.plan` | `{max_hypotheses}` |
+| `diagnoser_commander.v3.md` | `Reasoner.next_command` | none |
+| `diagnoser_assessor.v3.md` | `Reasoner.assess` | none |
+| `diagnoser_proposer.v3.md` | `Reasoner.propose` | none |
 
 Rules:
 - Placeholders use `str.format`, so a literal `{` or `}` is written `{{` / `}}`.
@@ -29,3 +29,12 @@ History:
   2026-11-30, still v2 (unreleased): common explains the policy notation (`a|b`, `[x]`, `N<= …`):
   in a live run gemma4-16k sent `["docker", "exec", "ir-target-proxy-1", "nginx", "-t|-T"]`, copied
   from the policy line, and lost a ~4-minute step to the `argv.charset` rejection.
+- v3 (2026-12-01): after the slice on gpt-5.4-mini (`evals/results/2026-12-01/20261201-073134`):
+  on db-stopped-01 its first `docker ps -a` showed `db:exited:0`, yet it fixed the api's config
+  four times and escalated; the alert (`failed to resolve host 'db'`) reads like a bad DB address.
+  gemma4 did the same in a run on Sai's Mac (stopped after that episode, not committed). The
+  assessor now says a stopped dependency container explains failing to reach or resolve it, so
+  confirm that before the client's config; the planner puts a container already seen exited or
+  restarting first. Also enforced in code since v3: a diagnostic that already ran since the last
+  fix is not run again (`diagnoser/repeats.py`; gpt-5.4-mini ran `docker ps -a` 9 times in a row,
+  ignoring the commander's "do not repeat"). common, commander and proposer are unchanged copies.
