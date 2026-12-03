@@ -95,3 +95,9 @@
 - Verified by: live sandboxed runs on my Mac (gemma 3/5, gpt-5.4-mini 3/5, $0.40), `agent.jsonl` recall lines, 5 mutations on #37, dry runs of Om's scripts with fake gcloud/openssl and planted secrets, secrets grep against the real values.
 - Went wrong: my test data for recall was captured seconds into each fault, so it missed `api:unhealthy` (the live run found it); a PR claim (a mutation) was written before it was run (ran it after); `.env` stayed world-readable after `chmod` (caught when checking).
 - Learned: gpt-5.4-mini is ~30x faster than gemma4 but fails the same kinds of fault, so speed isn't correctness.
+
+## 2026-12-02 (evening) — GCP up, Phase 1 exit on GCP, Firestore live, Om's PRs merged
+- AI-generated (Claude Code): the #53 fix + test, #54 `tests/conftest.py`, the conflict resolutions when merging Om's #47/#48/#45 (a scratch script), the PR comments to Om, the PHASES/DECISIONS/walkthrough edits, this handoff; Claude also ran every `setup.sh` step and changed the Slack Interactivity URL in Chrome.
+- Verified by: real GCP runs (3 smoke runs with my Slack clicks, oracle HEALTHY), Cloud Run logs per revision for the redeploy tests, Firestore REST reads of `ir_incidents`, a stash-the-fix check for #53's test, `pytest` with and without the shell's exported variables for #54.
+- Went wrong: the smoke script had only ever been dry-run, and its first real run quit on the first poll (`"open"` is truthy) and reset the stack under a live incident; Claude's first guess for the 3 local test failures (`.env`) was wrong (it was the shell); merging Om's PRs one after another re-conflicted the next ones; a background agent I hadn't started in this chat paused GCP and posted duplicate PR comments.
+- Learned: Cloud Run swallows `/healthz` (paths ending in `z`), so a 404 there says nothing about the app.

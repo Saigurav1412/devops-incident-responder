@@ -28,8 +28,8 @@ Goal: both of you can work in parallel for four days without blocking each other
 - [x] `AGENTS.md` + `CLAUDE.md` (one-line import) committed
 - [x] `docs/INTERFACES.md` reviewed and agreed by both; the Pydantic models in `src/contracts/` written from it (#1, #2, approved by Sai; kept in step since, `tests/test_contracts.py`)
 - [x] GitHub Actions: `uv sync && pytest` on every PR (`.github/workflows/ci.yml`: on `pull_request` and pushes to `main`; also ruff and shellcheck)
-- [ ] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed. → **scripted, not yet run** (2026-12-01): Sai's project (DECISIONS), `deploy/gcp/setup.sh` does all of it plus Secret Manager, NAT, firewall and the VM; `docs/walkthroughs/gcp-deploy.md`
-- [ ] Hello-world Cloud Run service deployed (proves the deploy path on day 1)
+- [x] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed. → **run 2026-12-02** (`setup.sh check infra secrets vm diagnoser budget`, all exit 0; Firestore pre-existed in us-west1). Scripted 2026-12-01: Sai's project (DECISIONS), `deploy/gcp/setup.sh` does all of it plus Secret Manager, NAT, firewall and the VM; `docs/walkthroughs/gcp-deploy.md`
+- [x] Hello-world Cloud Run service deployed (proves the deploy path on day 1) (superseded: the real diagnoser deployed 2026-12-02, `diagnoser-00001`)
 - [ ] GitHub Project board with one issue per feature, guardrail, eval item and deliverable (not checkable from Om's agent session, 2026-11-30: confirm by hand)
 - [ ] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; still open: Firestore checkpointer, LLM key/spend cap, both waiting on the GCP account)
 
@@ -40,7 +40,7 @@ Goal: both of you can work in parallel for four days without blocking each other
 Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 
 **Om**
-- [ ] GCE VM (e2-standard-2 or similar, no external IP) with Docker; target stack runs there (stack written: `target/`, runs locally first; GCP on hold until hosting account is decided)
+- [x] GCE VM (e2-standard-2 or similar, no external IP) with Docker; target stack runs there (2026-12-02: `executor-vm`, executor `/healthz` ok through IAP, smoke faults injected and fixed on it) (stack written: `target/`, runs locally first; GCP on hold until hosting account is decided)
 - [x] Executor A2A server: Agent Card (skill descriptions = policy summaries), two skills, task lifecycle, ID-token auth (`src/executor/server.py`; local smoke test + Sai's client in a scratch merge; on the VM: pending GCP)
 - [x] Diagnostic command validator (allowlist parser, no shell) + unit tests (`src/security/`, PR #4)
 - [x] Diagnostic runner: fixed PATH, minimal env, timeout kills process group, output cap, redaction (`src/executor/runner.py`; live-stack test 2026-11-26 WSL2: all 28 allowed commands exit 0, no secret leaked)
@@ -50,11 +50,11 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 
 **Sai**
 - [x] Diagnoser LangGraph graph: nodes from INTERFACES §1, A2A client to the executor (`src/diagnoser/graph.py` 12 nodes, `a2a_client.py`; `tests/test_diagnoser_graph.py`, `test_a2a_client.py`; live through Om's executor: `diagnoser-scripted` 15/15 on WSL2, 2026-11-26)
-- [ ] Firestore checkpointer: state survives a Cloud Run redeploy mid-incident (graph takes any `BaseCheckpointSaver`; runs on LangGraph's in-memory saver until GCP)
-- [ ] Slack app: approval message, signed interaction webhook, `Command(resume=...)` back into the graph (code done: `src/approval/`, `chat.postMessage`, v0 signature check, resume with `ApprovalDecision`; tested offline and by the harness's signed clicks; not yet against a real Slack workspace)
-- [ ] Cloud Run service with Direct VPC egress to the VM's internal IP
+- [ ] Firestore checkpointer: state survives a Cloud Run redeploy mid-incident (graph takes any `BaseCheckpointSaver`; runs on LangGraph's in-memory saver until GCP) (**checked live 2026-12-02 on #51's branch**: incident paused on revision 00002, resumed and resolved by 00003 after a redeploy; tick when #51 merges)
+- [x] Slack app: approval message, signed interaction webhook, `Command(resume=...)` back into the graph (2026-12-02: real workspace, clicks to Cloud Run resumed the graph three times) (code done: `src/approval/`, `chat.postMessage`, v0 signature check, resume with `ApprovalDecision`; tested offline and by the harness's signed clicks; not yet against a real Slack workspace)
+- [x] Cloud Run service with Direct VPC egress to the VM's internal IP (2026-12-02: A2A calls from Cloud Run to `10.10.0.2:8080` logged `a2a call done`)
 
-**Exit:** one seeded fault goes alert → diagnosis → Slack approval → executor fix → oracle passes, on GCP.
+**Exit:** one seeded fault goes alert → diagnosis → Slack approval → executor fix → oracle passes, on GCP. **Met 2026-12-02 03:49 UTC** (db-stopped-01, `setup.sh smoke`, oracle HEALTHY).
 
 ## Phase 2 — Depth: memory, self-correction, eval · Nov 29 – Dec 1
 
