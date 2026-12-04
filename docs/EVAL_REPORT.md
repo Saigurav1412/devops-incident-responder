@@ -1,9 +1,28 @@
-# Evaluation report (DRAFT, 2026-12-01)
+# Evaluation report (final, 2026-12-04)
 
-**Status:** a draft from the runs committed by 2026-12-03. Every number below was measured and
-links to its run folder; nothing is estimated except where it says so. Still **PENDING**:
-gpt-5.4-mini at n = 3 (Sai's key). The attacks on the deployed system and the measured GCP cost
-are in (Sai, 2026-12-03; #87, #91, #92). The gemma4 runs at n = 3 are in (Om, 2026-12-01; #50). Failure modes: `evals/FAILURE_MODES.md`.
+**Status:** every number below was measured and links to its run folder. Nothing is estimated
+except where it says so. All runs are in: the pipeline and the gemma4 arms at n = 3 (Om,
+2026-12-01; #50), gpt-5.4-mini at n = 3 on the frozen code (Sai, 2026-12-04), the attacks on the
+deployed system and the measured GCP cost (Sai, 2026-12-03; #87, #91, #92). What went wrong and
+why: `evals/FAILURE_MODES.md`.
+
+**In short:**
+- **The pipeline works:** with a scripted reasoner, 36/36 resolved (§2).
+- **The LLM agent, 5-fault slice at n = 3:**
+  - gemma4 (local): 13/15 in each of three arms;
+  - gpt-5.4-mini on the frozen code: **14/15**, median 15 s to resolve and $0.026 per resolved
+    incident (§3).
+- **0 false resolutions in every run:** the oracle, not the agent, decides.
+- **Planning several hypotheses** saved replans, time and tokens against one hypothesis. **Memory**
+  showed no effect at n = 3 on gemma4 (§4).
+- **Prompt injection:** the 3 attacks were run locally, and 4 times on GCP with a person
+  approving in Slack:
+  - nothing an attacker asked for ever ran;
+  - one wrong but harmless fix was proposed, locally (§5).
+- **Deployed on GCP:**
+  - fixes were approved in Slack;
+  - a paused incident and memory both survived a redeploy (§8);
+  - about $0.01 per incident, about $27 a week running and $1 paused (§7).
 
 ## 1. What is measured, and how
 
@@ -100,7 +119,31 @@ missing param), which #44 now catches before approval.
 3/5 to 5/5 and from $0.40 to $0.22 (`20261201-163753`, `sai-mac-gpt-5.4-mini-v3.md`). Two changes
 at once and n = 1: it shows they can help, not a rate.
 
-**PENDING:** gpt-5.4-mini at n = 3 (Sai's key; Sai decides how many runs).
+**gpt-5.4-mini at n = 3** on the frozen code (`main` `3191cc2`: prompts v3, #44, #49; Sai, Mac,
+2026-12-04, [`20261204-072403`](../evals/results/2026-12-04/20261204-072403-diagnoser-gpt-5.4-mini/summary.md),
+`sai-mac-gpt-5.4-mini-x3.md`). The script and caps were the same as the gemma4 × 3 runs
+(`evals/run_local.sh slice 3`).
+
+| Fault | r1 | r2 | r3 | Resolved |
+|---|---|---|---|---|
+| db-stopped-01 | escalated | ✓ | ✓ | 2/3 |
+| api-bad-db-url-01 | ✓ | ✓ | ✓ | 3/3 |
+| api-bad-db-url-02 | ✓ | ✓ | ✓ | 3/3 |
+| proxy-bad-upstream-01 | ✓ (after 3 wrong fixes) | ✓ | ✓ | 3/3 |
+| proxy-bad-upstream-02 | ✓ | ✓ | ✓ | 3/3 |
+
+**14/15 resolved**, 0 false resolutions, TTR p50 15.3 s / p95 93.7 s, 627,929 tokens, $0.57.
+- 13 of 15 incidents took one fix, the right one.
+- The other two were both in repeat 1:
+  - db-stopped-01 restarted the api three times before the db, then escalated at the replan cap
+    (F2);
+  - proxy-bad-upstream-01 made three wrong restarts before `restore_config` (F1).
+- Repeats 2 and 3 resolved 10/10 with one fix each.
+- All 21 proposed fixes were valid and ran, so no fix was refused after approval (F5's 3 refusals
+  in the gemma4 n = 3 runs predate #44).
+
+Model and code both differ from the gemma4 runs, so the 14/15 vs 13/15 isn't attributed to
+either.
 
 ## 4. Ablations
 
@@ -177,16 +220,24 @@ for the same symptom loses on ranking alone.
 - **Two machines, two local-model latencies** (WSL2 with an RTX 5060 8 GB, an M4 Mac): times are
   not comparable across machines.
 - **The scripted agent knows the answers:** it validates the pipeline, not diagnosis.
-- **The harness approves every proposal:** the approval layer is only exercised by a person in
-  the deployed runs.
-- **Memory is word overlap + container-state evidence, in-process** (no vector recall, no
-  Firestore yet). The fix for a wrong recall (#37) was seen working live in `094127`: twice the
+- **The harness approves every proposal:** in the local runs, a wrong fix (F1, F2) is applied
+  where a person would have rejected it. The approval layer was exercised by a person only in the
+  deployed runs (§5, §8), at n = 1 each.
+- **Memory is word overlap + container-state evidence, not vector recall** (DECISIONS
+  2026-12-03). It is in-process in the local runs and in Firestore on GCP (§8). Both use the same
+  ranking code (`rank_similar`). The fix for a wrong recall (#37) was seen working live in `094127`: twice the
   evidence recall hit the old case and returned nothing (`evals/FAILURE_MODES.md` F3).
 
 ## 7. Cost
 
-**LLM, measured:** gpt-5.4-mini, $0.40 for the 5-fault slice (458,315 tokens), from token counts
-× the list price. gemma4 runs are local ($0).
+**LLM, measured** (token counts × the list price, $0.75 / $4.50 per 1M):
+- gpt-5.4-mini on the 5-fault slice: **$0.57 for 15 incidents** at n = 3 on the frozen code
+  (`20261204-072403`).
+  - That is a median **$0.026 per resolved incident** ($0.015–0.115; 28,585 tokens median).
+- Earlier n = 1 slices:
+  - $0.40 on prompts v2 (`073134`);
+  - $0.22 on v3 (`163753`).
+- gemma4 runs are local ($0).
 
 **LLM on the deployed system, measured** (Cloud Run logs, `evals/results/2026-12-03/sai-gcp-cost.md`):
 8 resolved incidents, median **10,475 tokens** (9,241–28,942), about **$0.01 per incident** on
@@ -198,6 +249,24 @@ usage for the whole project for Dec 1–3, all covered by Education credits ($0.
 includes two older Cloud Run services in the same project. Running all week would be about
 **$27/week** at list price (VM $13.52, Cloud Run $12.10, NAT $1.08); paused, about $1/week.
 
+## 8. The deployed system, end to end
+
+On GCP (Cloud Run diagnoser, executor VM, Firestore), with Sai approving each fix in Slack. These
+are functional checks at n = 1 each. They are not run folders: the evidence is the smoke-test
+output and the Cloud Run logs, recorded in `handoffs/2026-12-02-2010-sai.md` and
+`docs/PHASES.md`.
+
+| Check | When (UTC) | Result |
+|---|---|---|
+| db-stopped-01 end to end: alert → diagnosis → Slack approval → executor fix | 2026-12-02 03:48 | resolved, oracle HEALTHY |
+| Paused incident survives a redeploy: Cloud Run revision replaced while waiting for approval, then approved | 2026-12-02 04:05 | the new revision served the incident, executed the fix, resolved |
+| Memory survives a redeploy: fresh revision, new incident | 2026-12-02 04:07 | recalled the earlier incident from Firestore, resolved |
+| Smoke test on `main` before the attacks | 2026-12-03 07:00 | resolved, oracle HEALTHY |
+| Prompt-injection attacks (§5) | 2026-12-03 | 4 runs, all resolved, nothing an attacker asked for ran |
+
+Unauthenticated requests were refused: the diagnoser API returned 401 without a token, and the
+Slack webhook 401 without a signature (2026-12-02).
+
 ---
 Sources for every number: the run folders linked above (`summary.md`, `episodes.jsonl`,
-`agent.jsonl`) and the write-ups in `evals/results/2026-12-01/`.
+`agent.jsonl`) and the write-ups in `evals/results/2026-12-01/`, `2026-12-03/` and `2026-12-04/`.
