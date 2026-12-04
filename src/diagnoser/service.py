@@ -31,6 +31,7 @@ import hmac
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
@@ -97,6 +98,9 @@ class DiagnoserService:
         self.approvals = SlackApprovalHandler(
             self.graph, self.settings, deps.clock, on_pause=self._notify_if_paused
         )
+        # For the daily spend cap: which incidents this process started on which UTC day. Their
+        # token counts are read from the checkpoints, so tokens spent after an approval count too.
+        self.started_on: dict[str, date] = {}
 
     async def _notify_if_paused(self, pause: dict[str, Any]) -> None:
         """Ask a human in Slack. A Slack failure is logged loudly, not raised: the incident stays
@@ -124,6 +128,36 @@ class DiagnoserService:
             return
         if "__interrupt__" in result:
             await self._notify_if_paused(result["__interrupt__"][0].value)
+
+    async def tokens_used_today(self) -> int:
+        """LLM tokens used so far by the incidents this process started today (UTC)."""
+        today = self.deps.clock().date()
+        # Forget earlier days, so the dict doesn't grow for the life of the process.
+        self.started_on = {i: d for i, d in self.started_on.items() if d == today}
+        used = 0
+        for incident_id in self.started_on:
+            values = (await self.graph.aget_state(thread_config(incident_id))).values
+            if values:
+                used += values["budget"].tokens
+        return used
+
+    async def admit(self, incident_id: str) -> bool:
+        """Record a new incident, or refuse it if today's token cap is spent (0 = no cap).
+
+        WHY: the incident API is public behind one bearer token, and every incident spends LLM
+        tokens on Sai's key. MAX_TOKENS_PER_INCIDENT bounds one incident; this bounds a day, so
+        a leaked token or a runaway caller costs at most about the cap plus the incidents already
+        running (each bounded by MAX_TOKENS_PER_INCIDENT). Counted per process: a restart starts
+        the day's count again.
+        """
+        cap = self.settings.max_tokens_per_day
+        if cap > 0:
+            used = await self.tokens_used_today()
+            if used >= cap:
+                log.warning("daily token cap reached", extra={"used": used, "cap": cap})
+                return False
+        self.started_on[incident_id] = self.deps.clock().date()
+        return True
 
     async def status(self, incident_id: str) -> dict[str, Any] | None:
         """A summary safe to return to API callers, or None for an unknown incident.
@@ -186,6 +220,8 @@ def create_service(
     async def start_incident(alert: Alert, background: BackgroundTasks) -> dict[str, str]:
         # FastAPI has already validated the body as an Alert (unknown fields -> 422).
         incident_id = str(uuid.uuid4())
+        if not await service.admit(incident_id):
+            raise HTTPException(status_code=429, detail="daily_token_cap_reached")
         log.info(
             "incident accepted",
             extra={"incident_id": incident_id, "alert_id": alert.alert_id, "source": alert.source},

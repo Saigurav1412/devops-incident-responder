@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     max_tool_calls: int = Field(default=30, ge=1, le=500)
     max_tokens_per_incident: int = Field(default=150_000, ge=1_000, le=2_000_000)
     max_wall_clock_s: int = Field(default=600, ge=30, le=7200)
+    # Spend cap across incidents (DECISIONS 2026-12-04): POST /incidents answers 429 once the
+    # incidents started this UTC day have used this many LLM tokens. 0 = no cap (local runs and
+    # evals, which spend more than a day's cap on purpose); the GCP deployment sets it.
+    max_tokens_per_day: int = Field(default=0, ge=0, le=100_000_000)
 
     # --- ablation switches (§5) ---
     memory_enabled: bool = True
