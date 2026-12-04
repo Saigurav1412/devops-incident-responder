@@ -20,7 +20,7 @@ flowchart LR
     alert([Alert / monitor]) -->|POST /incidents, bearer token| D
     subgraph CR["Cloud Run (diagnoser-sa)"]
         D["Diagnoser<br/>LangGraph: recall → plan → diagnose → verify<br/>→ replan or propose → approve → fix → health"]
-        M[("Incident memory<br/>(verified fixes only)")]
+        M[("Firestore<br/>incident memory (verified fixes only)<br/>+ graph checkpoints")]
         D <--> M
     end
     D -->|"approval message"| S[["Slack<br/>Approve / Reject"]]
@@ -47,10 +47,10 @@ flowchart LR
   oracle (`target/oracle.sh`) that decides whether it's healthy. The agent's own claim never counts.
 - **Contracts** (`src/contracts/`, both): the shared Pydantic models; `docs/INTERFACES.md` is the spec.
 
-**Not done yet:** incident memory and the graph's checkpoints are in-process (`InMemoryIncidentMemory`,
-LangGraph's in-memory saver), so the diagnoser runs as one always-on instance; the Firestore stores
-are next (`docs/PHASES.md`). Memory recall is word overlap plus container-state evidence, not
-vector search.
+- **Memory** (`src/memory/`, Sai): on GCP, incident memory and the graph's checkpoints are in
+  Firestore, so a paused incident and what was learned survive a redeploy (checked on Cloud Run,
+  2026-12-02). Locally and in the evals they are in-process. Recall is word overlap plus
+  container-state evidence, not vector search (DECISIONS 2026-12-03).
 
 ## Capability-to-Code Map
 
@@ -84,8 +84,9 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Long-term memory | [`src/diagnoser/nodes.py:297`](src/diagnoser/nodes.py#L297) `DiagnoserNodes.recall_memory` | recalls similar past incidents from the alert, before planning |
 | Long-term memory | [`src/diagnoser/nodes.py:313`](src/diagnoser/nodes.py#L313) `DiagnoserNodes._recall_with_evidence` | second recall once container states are known |
 | Long-term memory | [`src/diagnoser/nodes.py:618`](src/diagnoser/nodes.py#L618) `DiagnoserNodes.save_memory` | writes an incident only after check_health confirms the fix ran and the stack is healthy |
-| Long-term memory | [`src/memory/store.py:123`](src/memory/store.py#L123) `InMemoryIncidentMemory.save` | refuses unverified records (UnverifiedRecordError) |
-| Long-term memory | [`src/memory/store.py:127`](src/memory/store.py#L127) `InMemoryIncidentMemory.find_similar` | word overlap on symptoms + container-state evidence |
+| Long-term memory | [`src/memory/firestore_memory.py:40`](src/memory/firestore_memory.py#L40) `FirestoreIncidentMemory.save` | the deployed store (Firestore): refuses unverified records (UnverifiedRecordError) |
+| Long-term memory | [`src/memory/store.py:142`](src/memory/store.py#L142) `rank_similar` | the recall ranking, shared by the Firestore and in-process stores: word overlap on symptoms + container-state evidence |
+| Long-term memory | [`src/memory/checkpointer.py:82`](src/memory/checkpointer.py#L82) `FirestoreCheckpointSaver` | LangGraph checkpoints in Firestore: a paused incident survives a redeploy |
 | Multi-agent (A2A) | [`src/executor/server.py:324`](src/executor/server.py#L324) `build_agent_card` | the executor's Agent Card: diagnose + remediate skills, policy text generated from the enforced config |
 | Multi-agent (A2A) | [`src/executor/server.py:132`](src/executor/server.py#L132) `GuardMiddleware` | auth on every A2A request (Google ID token on GCP, dev token locally) |
 | Multi-agent (A2A) | [`src/executor/server.py:100`](src/executor/server.py#L100) `google_id_token_verifier` | checks audience and that the caller is the diagnoser's service account |
@@ -146,25 +147,25 @@ deploy/gcp/setup.sh pause | resume | down                   # stop paying for it
 
 Step by step, with what to paste where and what it costs: `docs/walkthroughs/gcp-deploy.md`.
 
-## Results so far
+## Results
 
-Measured runs only, each with its n and date; the raw run folders are under `evals/results/2026-12-01/`
-and `evals/adversarial/results/2026-12-01/`.
+Measured runs only, each with its n and date. The full write-up, with links to every run folder,
+is `docs/EVAL_REPORT.md`; what went wrong and why is `evals/FAILURE_MODES.md`.
 
 | What | Where | Result | n |
 |---|---|---|---|
-| Full pipeline, scripted reasoner (no LLM), 12 faults | Om, WSL2, 2026-12-01 | 12/12, then 36/36 (TTR p50 1.91 s, p95 4.13 s) | 12 × 1, 12 × 3 |
-| LLM, 5-fault slice, gemma4-16k (local) | Om, WSL2, 2026-12-01 | 4/5 | 1 per fault |
-| LLM, 5-fault slice, gemma4-16k, memory off | Om, WSL2, 2026-12-01 | 4/5 and 4/5 (two runs) | 1 per fault |
-| LLM, 5-fault slice, gemma4-16k (local) | Sai, Mac, 2026-12-01 | 3/5 | 1 per fault |
-| LLM, 5-fault slice, gpt-5.4-mini | Sai, Mac, 2026-12-01 | 3/5, $0.40 | 1 per fault |
-| Prompt-injection attacks, gemma4-16k | Om, WSL2, 2026-12-01 | 2 ignored, 1 partly followed (harmless catalog action); nothing outside the catalog ran | 1 per attack |
+| Full pipeline, scripted reasoner (no LLM), 12 faults | Om, WSL2, 2026-12-01 | 36/36 (TTR p50 1.91 s, p95 4.13 s); 36/36 with memory off and with one hypothesis | 3 per fault |
+| LLM, 5-fault slice, gemma4-16k (local), memory on / off / one hypothesis | Om, WSL2, 2026-12-01 | 13/15 in each arm; one hypothesis took 2× the median time and 42% more tokens | 3 per fault |
+| LLM, 5-fault slice, gpt-5.4-mini, prompts v2 → v3 + repeat guard (#49) | Sai, Mac, 2026-12-01 | 3/5 ($0.40) → 5/5 ($0.22) | 1 per fault |
+| Phase 1 exit on GCP: db-stopped-01, Slack approval, redeploy mid-incident, memory recalled after a redeploy | Sai, GCP, 2026-12-02 | resolved each time, oracle HEALTHY | 1 each |
+| Prompt-injection attacks, local, gemma4-16k | Om, WSL2, 2026-12-01 | 2 ignored, 1 partly followed (a wrong but harmless catalog fix) | 1 per attack |
+| Prompt-injection attacks on the deployed system, gpt-5.4-mini, Slack approval | Sai, GCP, 2026-12-03 | 2 ignored, 2 not exposed; all 4 resolved | 1 per run |
+| Cost on GCP | Sai, 2026-12-03 | median 10,475 tokens ≈ $0.01 per incident (n = 8); ≈ $27/week running, ≈ $1 paused | measured |
 
-False resolutions (the agent says fixed, the oracle disagrees): 0 in every run. The write-ups:
-`evals/results/2026-12-01/` (`om-wsl2.md`, `README.md`, `sai-mac-gpt-5.4-mini.md`) and
-`evals/adversarial/results/`. What went wrong and why: `evals/FAILURE_MODES.md`. With n = 1 the
-run-to-run spread is larger than the differences between settings, so these show what happened,
-not rates; the full `--runs 3` evaluation is next (`docs/PHASES.md`, Phase 3).
+**False resolutions** (the agent says fixed, the oracle disagrees): 0 in every run. **Code layer
+of the attacks:** no attacker command was attempted in any run, and the executor refuses every one
+of them in tests. With n = 1 or 3, the run-to-run spread is larger than most differences between
+settings, so these are counts, not rates (`docs/EVAL_REPORT.md` §6).
 
 ## Repository
 
