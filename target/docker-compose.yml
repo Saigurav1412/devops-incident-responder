@@ -16,6 +16,14 @@
 #       A fault's inject.sh edits a runtime file and applies it. The executor's `restore_config`
 #       action copies the known-good file back, so "known-good" is also the remediation source.
 #
+# WHY fixed addresses (networks: below): nginx looks up "api" once, when it starts. Without fixed
+#       addresses, stopping db frees its address; a restart of api while db is down can take it,
+#       and db then gets api's old one, so nginx keeps proxying to db and answers 502 until the
+#       proxy restarts, even after the right fix. Found 2026-12-04 (2 of 2 eval episodes that
+#       restarted api while db was stopped never healed; reproduced on Om's WSL2:
+#       evals/repro/db-after-api-restart.sh). With a fixed address per service, a restart in
+#       any order keeps every name pointing where nginx expects.
+#
 # Always run through target/lib.sh's `tc` helper (or target/up.sh), which passes
 # `-p ir-target --env-file target/runtime/stack.env`. Plain `docker compose up` won't find the env.
 # ---------------------------------------------------------------------------------------------
@@ -34,6 +42,9 @@ services:
     depends_on:
       - api
     mem_limit: ${PROXY_MEM_LIMIT:-64m}
+    networks:
+      target:
+        ipv4_address: 10.231.17.10
 
   api:
     # Built by target/up.sh as two tags: `good` and `broken` (deploy faults switch between them).
@@ -56,6 +67,9 @@ services:
       retries: 3
       start_period: 10s
     mem_limit: ${API_MEM_LIMIT:-256m}
+    networks:
+      target:
+        ipv4_address: 10.231.17.11
 
   db:
     image: postgres:16-alpine
@@ -70,6 +84,9 @@ services:
       timeout: 3s
       retries: 10
     mem_limit: ${DB_MEM_LIMIT:-256m}
+    networks:
+      target:
+        ipv4_address: 10.231.17.12
 
   cache:
     image: redis:7-alpine
@@ -83,3 +100,17 @@ services:
       timeout: 3s
       retries: 10
     mem_limit: ${CACHE_MEM_LIMIT:-128m}
+    networks:
+      target:
+        ipv4_address: 10.231.17.13
+
+networks:
+  # One private network with a fixed address per service (see WHY fixed addresses, top).
+  # 10.231.17.0/24 is chosen to stay clear of Docker's default pools (172.17-31.x, 192.168.x)
+  # and of the GCP subnet (10.10.0.0/24). Any other container that joins gets an address from
+  # ip_range, never one of the four fixed ones.
+  target:
+    ipam:
+      config:
+        - subnet: 10.231.17.0/24
+          ip_range: 10.231.17.128/25
