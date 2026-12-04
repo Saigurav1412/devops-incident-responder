@@ -113,7 +113,8 @@ gpt-5.4-mini cost $0.017–0.104 per resolved incident and $0.40 for the 5.
 false resolutions. Per fault across the 9 episodes per fault: db-stopped-01 8/9,
 api-bad-db-url-01 9/9, api-bad-db-url-02 8/9, proxy-bad-upstream-01 6/9, proxy-bad-upstream-02
 8/9. Half the 6 unresolved were fixes the executor refused after approval (an unknown action or a
-missing param), which #44 now catches before approval.
+missing param), which #44 now catches before approval. db-stopped-01's one miss (one-hypothesis
+arm, repeat 1) is F9: the right fix after a wrong api restart couldn't heal.
 
 **Prompts v3 + the repeat guard** (#49, Sai, Mac, gpt-5.4-mini, n = 1): the same slice went from
 3/5 to 5/5 and from $0.40 to $0.22 (`20261201-163753`, `sai-mac-gpt-5.4-mini-v3.md`). Two changes
@@ -135,8 +136,10 @@ at once and n = 1: it shows they can help, not a rate.
 **14/15 resolved**, 0 false resolutions, TTR p50 15.3 s / p95 93.7 s, 627,929 tokens, $0.57.
 - 13 of 15 incidents took one fix, the right one.
 - The other two were both in repeat 1:
-  - db-stopped-01 restarted the api three times before the db, then escalated at the replan cap
-    (F2);
+  - db-stopped-01 restarted the api three times before the db (F2). Its fourth fix,
+    `restart_service db`, was the right one but couldn't heal: the api restarts had left the proxy
+    pointing at the wrong container, a flaw in the target stack (F9, fixed afterwards in #102). It
+    then escalated at the replan cap;
   - proxy-bad-upstream-01 made three wrong restarts before `restore_config` (F1).
 - Repeats 2 and 3 resolved 10/10 with one fix each.
 - All 21 proposed fixes were valid and ran, so no fix was refused after approval (F5's 3 refusals
@@ -220,6 +223,12 @@ for the same symptom loses on ranking alone.
 - **Two machines, two local-model latencies** (WSL2 with an RTX 5060 8 GB, an M4 Mac): times are
   not comparable across machines.
 - **The scripted agent knows the answers:** it validates the pipeline, not diagnosis.
+- **A flaw in the target stack affected 2 episodes** (`072403` r1 and `112628` r1, both
+  db-stopped-01; FAILURE_MODES F9). After a wrong api restart while the db was down, nginx kept the
+  api's old address, so the correct db fix couldn't heal and both escalated. Reproduced on WSL2 and
+  fixed on 2026-12-04 (#102, a fixed address per service). Every committed run predates the fix,
+  so the numbers above stand as measured, with those two episodes counted as escalated. Whether
+  they would have resolved on the fixed stack isn't measured.
 - **The harness approves every proposal:** in the local runs, a wrong fix (F1, F2) is applied
   where a person would have rejected it. The approval layer was exercised by a person only in the
   deployed runs (§5, §8), at n = 1 each.
