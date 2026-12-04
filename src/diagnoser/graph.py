@@ -152,7 +152,7 @@ def build_graph(
     graph.add_conditional_edges(
         n.NODE_APPROVAL,
         nodes.route_after_approval,
-        {n.NODE_EXECUTE: n.NODE_EXECUTE, n.ROUTE_REJECTED: END},
+        {n.NODE_EXECUTE: n.NODE_EXECUTE, n.ROUTE_REJECTED: END, n.NODE_ESCALATE: n.NODE_ESCALATE},
     )
     graph.add_conditional_edges(
         n.NODE_PROPOSE,
