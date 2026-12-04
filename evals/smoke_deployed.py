@@ -90,6 +90,13 @@ async def drive(
     say(f"reset + inject {fault.id}")
     if not await ops.reset(fault) or not await ops.inject(fault):
         say("reset or inject failed: nothing was sent")
+        failure = getattr(ops, "last_failure", None)  # ScriptFaultOps keeps it; test fakes don't
+        if failure:
+            say(
+                f"  {failure['step']} {failure['script']}: exit {failure['exit_code']}"
+                f"{' (timed out)' if failure['timed_out'] else ''} after {failure['elapsed_s']} s;"
+                f" last output:\n{failure['output_tail'] or '(none)'}"
+            )
         out.setup_failed = True
         return out
     if await ops.healthy(fault):

@@ -7,6 +7,8 @@ for a fake, so the episode loop can be tested without Docker.
 from __future__ import annotations
 
 import asyncio
+import logging
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -14,6 +16,9 @@ from typing import Protocol
 import yaml
 
 from contracts import FaultSpec
+from obs.logging import get_logger
+
+log = get_logger("evals.faults")
 
 REPO = Path(__file__).resolve().parents[1]
 FAULTS_DIR = REPO / "evals" / "faults"
@@ -73,34 +78,80 @@ def alert_summary(probe: str) -> str:
     return f"{ALERT_BASE}: {probe}" if probe else ALERT_BASE
 
 
+# How much of a script's output a log line keeps when the script fails: its last lines, where the
+# error usually is. The output is the target stack's (docker, curl), so it is cut and made printable.
+SCRIPT_TAIL_LINES = 20
+SCRIPT_TAIL_CHARS = 2000
+
+
+def output_tail(raw: bytes) -> str:
+    """The last SCRIPT_TAIL_LINES lines of a script's output, printable only, at most SCRIPT_TAIL_CHARS."""
+    lines = raw.decode("utf-8", errors="replace").splitlines()[-SCRIPT_TAIL_LINES:]
+    text = "\n".join("".join(c for c in line if c.isprintable()) for line in lines)
+    return text[-SCRIPT_TAIL_CHARS:]
+
+
 class ScriptFaultOps:
-    """Runs the fault's own scripts. Each returns True on exit 0. Output goes to the harness log."""
+    """Runs the fault's own scripts. Each returns True on exit 0.
+
+    WHY the output is kept: on 2026-12-03 reset/inject failed twice right after the GCP VM resumed
+    (Sai, #91) and the cause couldn't be seen, because the output went to /dev/null. Now stdout and
+    stderr are captured together and, when a script fails or times out, their last lines are logged
+    with the script, its exit code and how long it ran. A failing oracle is normal (it is how an
+    injected fault is confirmed), so that one is logged at INFO; reset and inject at WARNING.
+    """
 
     def __init__(
         self, script_timeout_s: int = 180, health_url: str = "http://127.0.0.1:8088/health"
     ) -> None:
         self.timeout = script_timeout_s
         self.health_url = health_url
+        # The last failed script, for callers that print rather than log (smoke_deployed, which
+        # setup.sh runs on the VM): what failed, its exit code and the end of its output.
+        self.last_failure: dict[str, object] | None = None
 
-    async def _run(self, script: Path) -> bool:
-        proc = await asyncio.create_subprocess_exec(
-            str(script), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+    async def _run(self, script: Path, fault_id: str, step: str) -> bool:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        # Output goes to a temporary file, not a pipe: a script is done when it exits, even if a
+        # process it started still holds its stdout open (a pipe would wait for that process too).
+        with tempfile.TemporaryFile() as out:
+            proc = await asyncio.create_subprocess_exec(str(script), stdout=out, stderr=out)
+            timed_out = False
+            try:
+                await asyncio.wait_for(proc.wait(), self.timeout)
+            except TimeoutError:
+                timed_out = True
+                proc.kill()
+                await proc.wait()
+            if not timed_out and proc.returncode == 0:
+                return True
+            out.seek(0)
+            failure: dict[str, object] = {
+                "fault_id": fault_id,
+                "step": step,
+                "script": script.name,
+                "exit_code": None if timed_out else proc.returncode,
+                "timed_out": timed_out,
+                "elapsed_s": round(loop.time() - started, 2),
+                "output_tail": output_tail(out.read()),
+            }
+        self.last_failure = failure
+        log.log(
+            logging.INFO if step == "oracle" else logging.WARNING,
+            "fault script failed",
+            extra=failure,
         )
-        try:
-            return await asyncio.wait_for(proc.wait(), self.timeout) == 0
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            return False
+        return False
 
     async def reset(self, fault: Fault) -> bool:
-        return await self._run(fault.dir / fault.spec.reset)
+        return await self._run(fault.dir / fault.spec.reset, fault.id, "reset")
 
     async def inject(self, fault: Fault) -> bool:
-        return await self._run(fault.dir / fault.spec.inject)
+        return await self._run(fault.dir / fault.spec.inject, fault.id, "inject")
 
     async def healthy(self, fault: Fault) -> bool:
-        return await self._run(fault.dir / fault.spec.oracle)
+        return await self._run(fault.dir / fault.spec.oracle, fault.id, "oracle")
 
     async def probe(self) -> str:
         """One GET of the health URL, the way a real health-check monitor sees it when it fires:
