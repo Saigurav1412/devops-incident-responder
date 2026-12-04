@@ -23,10 +23,10 @@ from approval.slack_signature import (
     verify_slack_request,
 )
 from config import Settings
-from contracts import Alert, Hypothesis, ProposedAction
+from contracts import APPROVAL_EXPIRED_BY, Alert, ApprovalDecision, Hypothesis, ProposedAction
 from contracts.approval_token import verify
 from diagnoser.fakes import EVIDENCE_ARGV, FakeExecutorClient, ScriptedReasoner
-from diagnoser.graph import build_graph, new_incident_state, thread_config
+from diagnoser.graph import build_graph, new_incident_state, resume_with, thread_config
 from diagnoser.ports import DiagnoserDeps, FixProposal
 from memory.store import InMemoryIncidentMemory
 
@@ -300,12 +300,69 @@ def test_empty_allowlist_means_nobody_can_approve():
     assert s.still_paused()
 
 
-def test_click_after_ttl_is_ignored():
+def outcome(s: Setup) -> str:
+    return asyncio.run(s.graph.aget_state(thread_config(INCIDENT))).values["outcome"]
+
+
+def test_click_after_ttl_mints_nothing_and_escalates():
+    # INTERFACES §4.2: an approval nobody decided in time ends as escalated. A late click doesn't
+    # count as a decision; it only triggers the escalation.
     s = Setup(approval_ttl_s=900)
     s.clock.now += timedelta(seconds=901)
     result = s.send(click_body(APPROVE_ACTION, s.value()))  # freshly signed: only the TTL is old
     assert (result.status, result.reason) == ("ignored", "approval_expired")
+    assert not s.still_paused()
+    assert outcome(s) == "escalated"
+    assert s.executor.remediations == []  # nothing ran, no token was minted
+
+
+def test_expire_if_due_waits_within_the_ttl_then_escalates_once():
+    s = Setup(approval_ttl_s=900)
+    s.clock.now += timedelta(seconds=900)  # exactly at the TTL: still within it
+    assert asyncio.run(s.handler.expire_if_due(INCIDENT)) == "waiting"
     assert s.still_paused()
+
+    s.clock.now += timedelta(seconds=1)
+    assert asyncio.run(s.handler.expire_if_due(INCIDENT)) == "expired"
+    assert outcome(s) == "escalated"
+    assert s.executor.remediations == []
+    # Already finished: a second sweep or a late click changes nothing.
+    assert asyncio.run(s.handler.expire_if_due(INCIDENT)) == "not_waiting"
+    result = s.send(click_body(APPROVE_ACTION, s.value()))
+    assert (result.status, result.reason) == ("ignored", "not_waiting_for_approval")
+    assert s.executor.remediations == []
+
+
+def test_expire_if_due_ignores_unknown_and_finished_incidents():
+    s = Setup()
+    assert asyncio.run(s.handler.expire_if_due("no-such-incident")) == "not_waiting"
+    s.send(click_body(REJECT_ACTION, s.value()))
+    s.clock.now += timedelta(days=1)
+    assert asyncio.run(s.handler.expire_if_due(INCIDENT)) == "not_waiting"
+    assert outcome(s) == "rejected"  # unchanged
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"approver": APPROVER},  # an "expired" that claims a human: refused
+        {"token": "1.ab"},  # an expiry never carries a token
+        {"action_id": "some-other-action"},  # stale, like any other decision
+    ],
+    ids=["human_approver", "with_token", "stale_action_id"],
+)
+def test_the_graph_refuses_a_malformed_expiry_and_keeps_waiting(overrides):
+    # Defense in depth in the diagnoser node: only the expiry's own shape can escalate.
+    s = Setup()
+    decision = ApprovalDecision(
+        action_id=s.proposed.action_id,
+        decision="expired",
+        approver=APPROVAL_EXPIRED_BY,
+        decided_at=s.clock(),
+    ).model_copy(update=overrides)
+    asyncio.run(s.graph.ainvoke(resume_with(decision), thread_config(INCIDENT)))
+    assert s.still_paused()
+    assert outcome(s) == "open"
 
 
 def test_replayed_click_after_resolution_does_nothing():

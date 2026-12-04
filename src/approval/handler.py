@@ -10,13 +10,21 @@ INTERFACES §4.3). Every check below runs before minting, in this order, and any
   4. incident is paused for approval    - looked up in the graph's checkpoint, not in the click
   5. click is for the CURRENT proposal  - action_id matches (a stale click on an older
                                           proposal can't approve a newer one)
-  6. proposal not older than the TTL    - APPROVAL_TTL_S (INTERFACES §4.2)
+  6. proposal not older than the TTL    - APPROVAL_TTL_S (INTERFACES §4.2). A click on an
+                                          expired proposal mints nothing; the incident is
+                                          escalated instead (see `expire_if_due`).
 
 Only then: on Approve, mint the token over the action and params FROM THE CHECKPOINTED STATE
 (never from text in the click), and resume the graph with Command(resume=ApprovalDecision).
 
 The diagnoser re-checks action_id, allowlist and token presence itself (defense in depth), and
 the executor verifies the token against the request it actually receives.
+
+EXPIRY (INTERFACES §4.2): an approval nobody decided within APPROVAL_TTL_S ends the incident as
+`escalated`. `expire_if_due` resumes the graph with an "expired" decision (no token, approver
+APPROVAL_EXPIRED_BY), which routes to the escalate node. It is called by the diagnoser's
+background sweep, by every status poll, and by a click that arrives too late. Expiry can only stop
+a fix, never run one.
 """
 
 from __future__ import annotations
@@ -35,7 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from approval.messages import APPROVE_ACTION, REJECT_ACTION
 from approval.slack_signature import SlackSignatureError, verify_slack_request
 from config import Settings
-from contracts import ApprovalDecision, ProposedAction
+from contracts import APPROVAL_EXPIRED_BY, ApprovalDecision, ProposedAction
 from contracts.approval_token import mint
 from diagnoser.graph import resume_with, thread_config
 from diagnoser.nodes import APPROVAL_INTERRUPT_KIND
@@ -161,6 +169,10 @@ class SlackApprovalHandler:
 
         async with self._lock:
             proposed, problem = await self._pending_proposal(click)
+            if problem == "approval_expired":
+                # Too late to decide: mint nothing, and escalate so the incident doesn't wait
+                # forever for a click that can no longer count.
+                await self._escalate_expired(click.incident_id)
             if proposed is None:
                 return self._ignored(problem, click)
             decision = self._decision(click, proposed)
@@ -181,9 +193,25 @@ class SlackApprovalHandler:
             await self.on_pause(final["__interrupt__"][0].value)
         return InteractionResult("resumed", decision.decision, outcome=final.get("outcome"))
 
-    async def _pending_proposal(self, click: ApprovalClick) -> tuple[ProposedAction | None, str]:
-        """Checks 4-6, against the checkpoint. Returns (proposal, "") or (None, reason)."""
-        snapshot = await self.graph.aget_state(thread_config(click.incident_id))
+    async def expire_if_due(self, incident_id: str) -> Literal["expired", "waiting", "not_waiting"]:
+        """Escalate `incident_id` if it has waited for approval longer than APPROVAL_TTL_S.
+
+        Returns "expired" (it was escalated now), "waiting" (paused, still within the TTL) or
+        "not_waiting" (unknown, running or finished). Safe to call at any time and from several
+        places: it takes the same lock as a click, so a click and an expiry can't both resume.
+        """
+        async with self._lock:
+            pause = await self._approval_pause(incident_id)
+            if pause is None:
+                return "not_waiting"
+            if not self._is_expired(pause):
+                return "waiting"
+            await self._escalate_expired(incident_id, pause)
+            return "expired"
+
+    async def _approval_pause(self, incident_id: str) -> dict[str, Any] | None:
+        """The pending approval interrupt's payload, or None if the incident isn't waiting."""
+        snapshot = await self.graph.aget_state(thread_config(incident_id))
         # `snapshot.interrupts` lists the interrupts the thread is paused on right now. It is
         # empty for an unknown incident, a running one, and a finished one, so "has a pending
         # interrupt of our kind" is the whole "is it waiting for approval?" check. (Also
@@ -191,16 +219,49 @@ class SlackApprovalHandler:
         # test removing it changed no result.)
         pause = snapshot.interrupts[0].value if snapshot.interrupts else None
         if not isinstance(pause, dict) or pause.get("kind") != APPROVAL_INTERRUPT_KIND:
+            return None
+        return pause
+
+    def _is_expired(self, pause: dict[str, Any]) -> bool:
+        requested_at = datetime.fromisoformat(pause["requested_at"])
+        return self.clock() - requested_at > timedelta(seconds=self.settings.approval_ttl_s)
+
+    async def _escalate_expired(
+        self, incident_id: str, pause: dict[str, Any] | None = None
+    ) -> None:
+        """Resume the paused graph with an "expired" decision. Caller holds the lock."""
+        pause = pause or await self._approval_pause(incident_id)
+        if pause is None:
+            return
+        proposed = ProposedAction.model_validate(pause["proposed"])
+        decision = ApprovalDecision(
+            action_id=proposed.action_id,
+            decision="expired",
+            approver=APPROVAL_EXPIRED_BY,
+            decided_at=self.clock(),
+        )
+        log.warning(
+            "approval expired, incident escalated",
+            extra={
+                "incident_id": incident_id,
+                "action_id": proposed.action_id,
+                "requested_at": pause["requested_at"],
+                "approval_ttl_s": self.settings.approval_ttl_s,
+            },
+        )
+        await self.graph.ainvoke(resume_with(decision), thread_config(incident_id))
+
+    async def _pending_proposal(self, click: ApprovalClick) -> tuple[ProposedAction | None, str]:
+        """Checks 4-6, against the checkpoint. Returns (proposal, "") or (None, reason)."""
+        pause = await self._approval_pause(click.incident_id)
+        if pause is None:
             return None, "not_waiting_for_approval"
 
         proposed = ProposedAction.model_validate(pause["proposed"])
         if proposed.action_id != click.action_id:
             return None, "stale_action_id"
 
-        requested_at = datetime.fromisoformat(pause["requested_at"])
-        if self.clock() - requested_at > timedelta(seconds=self.settings.approval_ttl_s):
-            # TODO(sai): a sweeper should also escalate expired approvals without a click
-            # (INTERFACES §4.2, outcome="escalated"); today they just stay paused.
+        if self._is_expired(pause):
             return None, "approval_expired"
         return proposed, ""
 

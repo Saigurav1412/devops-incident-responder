@@ -70,7 +70,7 @@ class IncidentState(TypedDict):
 `execute_fix --fix not applied--> escalate` (remediate task not `completed` with `exit_code == 0`)
 `propose_fix --no valid proposal--> escalate` (the reasoner raised `ReasonerError`)
 `verify_hypothesis --still open--> diagnose` (gather more evidence; bounded by the caps below)
-`request_approval --reject--> END` (`outcome="rejected"`)
+`request_approval --reject--> END` (`outcome="rejected"`) · `request_approval --expired--> escalate` (§4.2)
 Out of replans → `escalate → END` (`outcome="escalated"`). Any cap hit → `budget_exceeded → END`.
 
 Implemented in `src/diagnoser/` (graph.py wires these names; nodes.py has the routers).
@@ -553,9 +553,21 @@ class ApprovalDecision(BaseModel):
     token: str | None            # §4.3, only when approved
 ```
 
+`decision` is `"approve" | "reject" | "expired"` (CONTRACT_VERSION 0.6). `"expired"` is never a click:
+`approval/` sends it when nobody decided within `APPROVAL_TTL_S`, with `approver =
+APPROVAL_EXPIRED_BY` (`"system:approval-expiry"`) and no token. The diagnoser accepts an expiry only
+in that exact shape and for the current `action_id`; it routes to `escalate`. An expiry can only
+stop a fix, so it needs no allowlist check.
+
 - Slack interaction requests are verified with the Slack signing secret before anything is parsed.
 - An approver not in `APPROVER_ALLOWLIST` → treated as no decision; message stays pending.
-- Pending approvals expire after `APPROVAL_TTL_S` (default 15 min) → `outcome="escalated"`.
+- Pending approvals expire after `APPROVAL_TTL_S` (default 15 min) → `outcome="escalated"`, with or
+  without a click. `SlackApprovalHandler.expire_if_due(incident_id)` checks the checkpointed
+  `requested_at` under the click lock and resumes with an `"expired"` decision. It runs from three
+  places: the diagnoser's background sweep every `APPROVAL_SWEEP_INTERVAL_S` (default 60 s, `0` = off)
+  over the incidents this process saw pause; every `GET /incidents/{id}`; and a click that arrives
+  after the TTL (ignored as `approval_expired`, then escalated). The sweep's list is in memory, so
+  after a restart an expired incident is escalated by its next poll or click, not by the sweep.
 
 Implemented in `src/approval/` (`slack_signature.py`, `messages.py`, `handler.py`):
 - Signature: Slack's v0 scheme (`HMAC-SHA256(secret, "v0:" + timestamp + ":" + raw body)`), constant-time
@@ -566,7 +578,7 @@ Implemented in `src/approval/` (`slack_signature.py`, `messages.py`, `handler.py
 - A click resumes the graph only if: signed, a `block_actions` click on our approve/reject button,
   approver allowlisted, the incident is paused on an `approval_request` interrupt, `action_id` matches
   the current proposal, and `requested_at` is within `APPROVAL_TTL_S`. Otherwise it is ignored and the
-  incident stays paused. On approve, the token is minted over the action and params read from the
+  incident stays paused (past the TTL it is escalated, above). On approve, the token is minted over the action and params read from the
   checkpoint, never from the click. Check-and-resume is serialised per process.
 - HTTP: `POST /slack/interactions` (`approval/web.py`) reads the raw body (≤ 64 KB, else 413), verifies
   the signature synchronously (401 + `{"error": reason}` if not from Slack), answers an empty 200, and
@@ -578,8 +590,7 @@ Implemented in `src/approval/` (`slack_signature.py`, `messages.py`, `handler.py
   `approval_message()` to `SLACK_CHANNEL_ID` via `chat.postMessage` (`SLACK_BOT_TOKEN`); a Slack
   `{"ok": false}` reply raises `SlackApiError(error)`. The caller that runs the graph posts it when
   `ainvoke` returns `__interrupt__`.
-- Not built yet: escalating on expiry *without* a click (today an expired approval just stays paused),
-  updating the Slack message after a decision, and cross-instance locking.
+- Not built yet: updating the Slack message after a decision or an expiry, and cross-instance locking.
 
 ### 4.3 Approval token
 Implemented in `src/contracts/approval_token.py` (`mint`, `verify`), shared by both sides so the

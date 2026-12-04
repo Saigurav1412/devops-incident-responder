@@ -21,6 +21,7 @@ from typing import Any, Literal
 from langgraph.types import interrupt
 
 from contracts import (
+    APPROVAL_EXPIRED_BY,
     Alert,
     ApprovalDecision,
     Budget,
@@ -493,16 +494,29 @@ class DiagnoserNodes:
                 break
             self._log(state, "approval ignored", reason=problem, approver=decision.approver)
 
-        self._log(state, "approval decided", decision=decision.decision, approver=decision.approver)
+        if decision.decision == "expired":
+            self._log(state, "approval expired", action_id=proposed.action_id)
+        else:
+            self._log(
+                state, "approval decided", decision=decision.decision, approver=decision.approver
+            )
         update: dict[str, Any] = {"approval": decision}
         if decision.decision == "reject":
             update["outcome"] = "rejected"
+        # "expired": route_after_approval sends it to escalate, which sets outcome="escalated".
         return update
 
     def _approval_problem(self, decision: ApprovalDecision, proposed: ProposedAction) -> str | None:
         """Why a decision must be ignored, or None if it's acceptable. Fails closed."""
         if decision.action_id != proposed.action_id:
             return "stale_action_id"
+        if decision.decision == "expired":
+            # Nobody clicked within APPROVAL_TTL_S (approval/ checked the time). It can only end
+            # the incident as escalated, never run anything, so no allowlist check, but it must
+            # say it came from the expiry and carry no token.
+            if decision.approver != APPROVAL_EXPIRED_BY or decision.token is not None:
+                return "malformed_expiry"
+            return None
         # Defense in depth: approval/ already checks the allowlist before resuming the graph,
         # but if that check is ever skipped, the graph still refuses. An empty allowlist means
         # nobody can approve, not everybody.
@@ -709,12 +723,16 @@ class DiagnoserNodes:
         # No proposal = the reasoner failed (see propose_fix): a human takes over.
         return NODE_APPROVAL if state["proposed"] is not None else NODE_ESCALATE
 
-    def route_after_approval(self, state: IncidentState) -> Literal["execute_fix", "rejected"]:
+    def route_after_approval(
+        self, state: IncidentState
+    ) -> Literal["execute_fix", "rejected", "escalate"]:
         # No budget check here on purpose: waiting for a human counts toward wall-clock time,
         # and an approved fix must not be thrown away because the human took a few minutes.
         approval = state["approval"]
         if approval is not None and approval.decision == "approve":
             return NODE_EXECUTE
+        if approval is not None and approval.decision == "expired":
+            return NODE_ESCALATE  # nobody decided in time: hand it to a human (§4.2)
         return ROUTE_REJECTED
 
     def route_after_execute(self, state: IncidentState) -> str:
