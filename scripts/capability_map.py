@@ -151,13 +151,18 @@ ENTRIES: list[tuple[str, str, str]] = [
     ),
     (
         "Long-term memory",
-        "src/memory/store.py::InMemoryIncidentMemory.save",
-        "refuses unverified records (UnverifiedRecordError)",
+        "src/memory/firestore_memory.py::FirestoreIncidentMemory.save",
+        "the deployed store (Firestore): refuses unverified records (UnverifiedRecordError)",
     ),
     (
         "Long-term memory",
-        "src/memory/store.py::InMemoryIncidentMemory.find_similar",
-        "word overlap on symptoms + container-state evidence",
+        "src/memory/store.py::rank_similar",
+        "the recall ranking, shared by the Firestore and in-process stores: word overlap on symptoms + container-state evidence",
+    ),
+    (
+        "Long-term memory",
+        "src/memory/checkpointer.py::FirestoreCheckpointSaver",
+        "LangGraph checkpoints in Firestore: a paused incident survives a redeploy",
     ),
     # 5. Multi-agent via A2A
     (
