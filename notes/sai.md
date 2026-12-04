@@ -114,3 +114,22 @@
 - Went wrong: my first 1 MiB fix was a fixed 8 KiB that ignored health checks adding up to 5 observations per tool call; Om's estimate (30 calls) had missed it too.
 - Learned: the deployed model read the log-injection payload and still fixed the real fault; config-comment-01 again never reached the agent, so it still isn't a resistance test.
 - 2026-12-03 — Firestore 1 MiB document limit (Claude Code, `fix/firestore-doc-limit`, from Om's #51 review): on Firestore the diagnoser keeps per-command output to what lets the most observations one incident can collect (47 with defaults: tool calls + 1 + health-check curls) fit one document (9,614 B each); checkpointer raises `CheckpointTooLargeError` before writing anything oversized; startup refuses caps that leave < 1 KiB. Verified: 5 tests serialize the real worst case (922,660 B ≤ 1,000,000; 1,559,040 B at 16 KiB), 4 mutations each fail a test. Went wrong: my first idea, a fixed 8 KiB, ignored that a health check adds up to 5 observations per tool call. NOT verified on GCP.
+- 2026-12-03 (evening) — Phase 3 close + Phase 4 start (Claude Code):
+  - AI-generated:
+    - the reviews of Om's #89, #90, #93 and #94;
+    - #95 (FAILURE_MODES pass, Phase 3 ticks), #96 (README update, map rows moved to the
+      Firestore stores), #97 (final EVAL_REPORT);
+    - the gpt-5.4-mini n = 3 run write-up;
+    - `docs/demo-script.md` and this handoff.
+  - Verified:
+    - run `20261204-072403`'s numbers were recomputed from `episodes.jsonl`, `agent.jsonl` and
+      `executor.log`;
+    - a secrets grep with the real key values found nothing;
+    - `#44` not being in `979d21e` was checked with `git merge-base --is-ancestor`;
+    - the demo's tests ran (8 passed), and the capability map's `--check` passed.
+  - Went wrong:
+    - #95 first called F2 "fixed at n = 1"; the n = 3 run showed it once in 3, so I corrected it
+      to "reduced, not gone";
+    - my first summary said "7 attack runs"; there are 2 local runs plus 4 on GCP;
+    - `gh event listen` isn't enabled for this account, so the PR watch fell back to polling.
+  - Learned: run the cheap n = 3 before writing a status like "fixed".
