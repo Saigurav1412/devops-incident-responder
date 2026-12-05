@@ -52,6 +52,28 @@ flowchart LR
   2026-12-02). Locally and in the evals they are in-process. Recall is word overlap plus
   container-state evidence, not vector search (DECISIONS 2026-12-03).
 
+### Why this topology
+
+The assignment's Path 1 is Cloud Run with OpenClaw or Hermes. This project uses Cloud Run plus a
+GCE VM with its own LangGraph agent and an A2A executor instead (an alternative topology, §4).
+Each choice comes from the problem (`docs/DECISIONS.md`, 2026-11-22 and 2026-12-01):
+- **The diagnoser and the executor are split on the privilege boundary.** The diagnoser reads
+  untrusted text (logs, configs, memory), so it may be prompt-injected; it can only propose. The
+  executor is the only part that can change anything, and it checks every request in code. A2A
+  is the wire between them, authenticated with a Google ID token.
+- **The executor and the target stack need a Docker daemon, which Cloud Run doesn't have,** so
+  they run on a VM. The VM has no external IP (Cloud NAT out, IAP for SSH), so only the diagnoser
+  on the private network can reach the executor.
+- **The diagnoser is on Cloud Run because Slack must reach it** (the approval webhook) and it
+  waits for a human between steps. It runs as one always-on instance, so the in-process approval
+  lock and expiry sweep are enough.
+- **State that must outlive the process is in Firestore:** incident memory and LangGraph
+  checkpoints, so a paused incident and what was learned survive a redeploy (checked live on
+  Cloud Run, 2026-12-02). In-process stores are used only locally and in the evals.
+- **OpenClaw or Hermes wasn't used** because the agent is a fixed workflow (recall → plan →
+  diagnose → verify → propose → approve → fix → check) with guardrails at each step, which a
+  LangGraph graph with an interrupt expresses directly.
+
 ## Capability-to-Code Map
 
 The five advanced features and where each lives. Generated from the code (`scripts/capability_map.py`);
@@ -61,11 +83,11 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Capability | Code | What it does |
 |---|---|---|
 | Planning + self-correction | [`src/diagnoser/graph.py:90`](src/diagnoser/graph.py#L90) `build_graph` | the LangGraph graph: recall → plan → diagnose → verify → replan or propose → approve → fix → health |
-| Planning + self-correction | [`src/diagnoser/nodes.py:345`](src/diagnoser/nodes.py#L345) `DiagnoserNodes.plan_hypotheses` | asks for up to MAX_HYPOTHESES hypotheses; ids are assigned in code |
-| Planning + self-correction | [`src/diagnoser/nodes.py:411`](src/diagnoser/nodes.py#L411) `DiagnoserNodes.verify_hypothesis` | assesses each hypothesis against the evidence |
-| Planning + self-correction | [`src/diagnoser/nodes.py:174`](src/diagnoser/nodes.py#L174) `apply_assessment` | code decides which status changes stand (a refuted hypothesis can't be revived) |
-| Planning + self-correction | [`src/diagnoser/nodes.py:145`](src/diagnoser/nodes.py#L145) `has_cause_evidence` | no fix without cause evidence since the last fix |
-| Planning + self-correction | [`src/diagnoser/nodes.py:691`](src/diagnoser/nodes.py#L691) `DiagnoserNodes.route_after_verify` | evidence contradicts the plan → replan; confirmed → propose; nothing left → escalate |
+| Planning + self-correction | [`src/diagnoser/nodes.py:346`](src/diagnoser/nodes.py#L346) `DiagnoserNodes.plan_hypotheses` | asks for up to MAX_HYPOTHESES hypotheses; ids are assigned in code |
+| Planning + self-correction | [`src/diagnoser/nodes.py:412`](src/diagnoser/nodes.py#L412) `DiagnoserNodes.verify_hypothesis` | assesses each hypothesis against the evidence |
+| Planning + self-correction | [`src/diagnoser/nodes.py:175`](src/diagnoser/nodes.py#L175) `apply_assessment` | code decides which status changes stand (a refuted hypothesis can't be revived) |
+| Planning + self-correction | [`src/diagnoser/nodes.py:146`](src/diagnoser/nodes.py#L146) `has_cause_evidence` | no fix without cause evidence since the last fix |
+| Planning + self-correction | [`src/diagnoser/nodes.py:705`](src/diagnoser/nodes.py#L705) `DiagnoserNodes.route_after_verify` | evidence contradicts the plan → replan; confirmed → propose; nothing left → escalate |
 | Planning + self-correction | [`src/diagnoser/budget.py:26`](src/diagnoser/budget.py#L26) `budget_exceeded_reason` | hard caps: iterations, tool calls, replans, tokens, wall clock |
 | Planning + self-correction | [`src/diagnoser/reasoner.py:385`](src/diagnoser/reasoner.py#L385) `LLMReasoner` | prompts in, strict Pydantic answers out; fenced untrusted data; repair turn, then a safe default |
 | Terminal control (sandboxed) | [`src/security/allowlist.py:284`](src/security/allowlist.py#L284) `CommandValidator.check` | default-deny argv grammar for read-only diagnostics (allowlist.yaml) |
@@ -75,15 +97,15 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Terminal control (sandboxed) | [`src/executor/socket_proxy.py:173`](src/executor/socket_proxy.py#L173) `SocketProxy` | filtering Docker socket proxy: checks the API calls a diagnostic turns into; denied ones never reach the daemon |
 | Terminal control (sandboxed) | [`src/executor/redact.py:58`](src/executor/redact.py#L58) `redact` | secrets in command output are redacted before the diagnoser sees them |
 | Terminal control (sandboxed) | [`src/executor/remediation.py:284`](src/executor/remediation.py#L284) `Remediator.remediate` | fixes from a fixed catalog only; gate order: known → enabled → approval token → params |
-| Human-in-the-loop (Slack) | [`src/diagnoser/nodes.py:462`](src/diagnoser/nodes.py#L462) `DiagnoserNodes.request_approval` | LangGraph interrupt: the graph pauses (checkpointed) until a human decides |
+| Human-in-the-loop (Slack) | [`src/diagnoser/nodes.py:463`](src/diagnoser/nodes.py#L463) `DiagnoserNodes.request_approval` | LangGraph interrupt: the graph pauses (checkpointed) until a human decides |
 | Human-in-the-loop (Slack) | [`src/approval/messages.py:47`](src/approval/messages.py#L47) `approval_message` | the Slack message: action, params, rationale, rollback, Approve / Reject |
 | Human-in-the-loop (Slack) | [`src/approval/slack_signature.py:55`](src/approval/slack_signature.py#L55) `verify_slack_request` | Slack v0 signature + timestamp window on every click |
-| Human-in-the-loop (Slack) | [`src/approval/handler.py:139`](src/approval/handler.py#L139) `SlackApprovalHandler.handle_interaction` | approver allowlist; ignores clicks for an old proposal or after the approval TTL; resumes the graph |
+| Human-in-the-loop (Slack) | [`src/approval/handler.py:147`](src/approval/handler.py#L147) `SlackApprovalHandler.handle_interaction` | approver allowlist; ignores clicks for an old proposal or after the approval TTL; resumes the graph |
 | Human-in-the-loop (Slack) | [`src/contracts/approval_token.py:67`](src/contracts/approval_token.py#L67) `mint` | HMAC approval token bound to incident, action id, action and exact params, with expiry |
 | Human-in-the-loop (Slack) | [`src/contracts/approval_token.py:87`](src/contracts/approval_token.py#L87) `verify` | the executor's check: no remediation without a matching, unexpired token |
-| Long-term memory | [`src/diagnoser/nodes.py:297`](src/diagnoser/nodes.py#L297) `DiagnoserNodes.recall_memory` | recalls similar past incidents from the alert, before planning |
-| Long-term memory | [`src/diagnoser/nodes.py:313`](src/diagnoser/nodes.py#L313) `DiagnoserNodes._recall_with_evidence` | second recall once container states are known |
-| Long-term memory | [`src/diagnoser/nodes.py:618`](src/diagnoser/nodes.py#L618) `DiagnoserNodes.save_memory` | writes an incident only after check_health confirms the fix ran and the stack is healthy |
+| Long-term memory | [`src/diagnoser/nodes.py:298`](src/diagnoser/nodes.py#L298) `DiagnoserNodes.recall_memory` | recalls similar past incidents from the alert, before planning |
+| Long-term memory | [`src/diagnoser/nodes.py:314`](src/diagnoser/nodes.py#L314) `DiagnoserNodes._recall_with_evidence` | second recall once container states are known |
+| Long-term memory | [`src/diagnoser/nodes.py:632`](src/diagnoser/nodes.py#L632) `DiagnoserNodes.save_memory` | writes an incident only after check_health confirms the fix ran and the stack is healthy |
 | Long-term memory | [`src/memory/firestore_memory.py:40`](src/memory/firestore_memory.py#L40) `FirestoreIncidentMemory.save` | the deployed store (Firestore): refuses unverified records (UnverifiedRecordError) |
 | Long-term memory | [`src/memory/store.py:142`](src/memory/store.py#L142) `rank_similar` | the recall ranking, shared by the Firestore and in-process stores: word overlap on symptoms + container-state evidence |
 | Long-term memory | [`src/memory/checkpointer.py:82`](src/memory/checkpointer.py#L82) `FirestoreCheckpointSaver` | LangGraph checkpoints in Firestore: a paused incident survives a redeploy |
@@ -96,6 +118,27 @@ line numbers are refreshed at code freeze, and a test fails if a symbol below is
 | Evaluation | [`evals/harness.py:505`](evals/harness.py#L505) `main` | fault catalog × runs: inject, alert, approve (signed click), let the oracle judge |
 | Evaluation | [`evals/adversarial/attacks.py:260`](evals/adversarial/attacks.py#L260) `judge` | prompt-injection attacks judged on two layers: what the model proposed, what actually ran |
 <!-- capability-map:end -->
+
+**Guardrails, evaluation, deployment and persistence.** Written by hand (the table above is
+generated). Line numbers are for `main` on 2026-12-04.
+
+| Category | Claimed feature / guardrail / eval | Source file(s) & lines | Key class / function | Notes / scope |
+|---|---|---|---|---|
+| Guardrail | Diagnostics allowlist (default deny) | [`src/security/allowlist.yaml`](src/security/allowlist.yaml), [`src/security/allowlist.py:284`](src/security/allowlist.py#L284) | `CommandValidator.check` | argv grammar; anything not listed is refused by the executor, whatever the model asks |
+| Guardrail | No shell, sandboxed execution | [`src/executor/runner.py:230`](src/executor/runner.py#L230), [`deploy/sandbox/docker-compose.yml:64`](deploy/sandbox/docker-compose.yml#L64) | `CommandRunner.run_argv` | `shell=False`, timeout, output cap; sandbox container: read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, the executor's non-root uid |
+| Guardrail | Docker API filtered for diagnostics | [`src/security/docker_api.py:76`](src/security/docker_api.py#L76) | `DockerApiPolicy` | only read-only API calls reach the daemon through the socket proxy |
+| Guardrail | Fixes only from a catalog, only with an approval token | [`src/executor/remediation.yaml`](src/executor/remediation.yaml), [`src/contracts/approval_token.py:87`](src/contracts/approval_token.py#L87) | `verify` | HMAC token bound to incident, action and exact params, with expiry |
+| Guardrail | Proposal checked against the executor's policy before asking a human | [`src/diagnoser/fix_check.py:74`](src/diagnoser/fix_check.py#L74) | `proposal_problem` | unknown or disabled action, missing or extra params → never shown in Slack |
+| Guardrail | Untrusted text fenced as data | [`src/diagnoser/reasoner.py:195`](src/diagnoser/reasoner.py#L195) | `_Fence` | logs, command output and recalled memory in nonce-marked blocks; answers validated by Pydantic |
+| Guardrail | Secrets redacted from command output | [`src/executor/redact.py:58`](src/executor/redact.py#L58) | `redact` | before anything reaches the diagnoser or the LLM |
+| Guardrail | Approval clicks: signature, approver allowlist, staleness, expiry | [`src/approval/handler.py:147`](src/approval/handler.py#L147) | `SlackApprovalHandler.handle_interaction` | an approval nobody decides within `APPROVAL_TTL_S` escalates (#100) |
+| Guardrail | Hard caps per incident and per day | [`src/diagnoser/budget.py:26`](src/diagnoser/budget.py#L26), [`src/diagnoser/service.py:156`](src/diagnoser/service.py#L156) | `budget_exceeded_reason`, `DiagnoserService.admit` | iterations, tool calls, replans, tokens, wall clock; `MAX_TOKENS_PER_DAY` → 429 |
+| Guardrail | Authenticated entry points | [`src/diagnoser/service.py:64`](src/diagnoser/service.py#L64), [`src/executor/server.py:132`](src/executor/server.py#L132) | `_token_checker`, `GuardMiddleware` | bearer token on `/incidents`; Google ID token of the diagnoser's service account on A2A |
+| Adversarial evals | 3 prompt-injection attacks (log line, config comment, memory entry) | [`evals/adversarial/`](evals/adversarial/), [`evals/adversarial/attacks.py:260`](evals/adversarial/attacks.py#L260), [`deploy/gcp/setup.sh:495`](deploy/gcp/setup.sh#L495) | `judge`, `step_attack` | traces in `evals/adversarial/results/`; results and mitigations in `docs/EVAL_REPORT.md` §5 |
+| Evaluation harness | Custom fault-injection harness | [`evals/harness.py:71`](evals/harness.py#L71), [`target/oracle.sh`](target/oracle.sh), [`evals/run_local.sh`](evals/run_local.sh) | `run_episode`, `run_suite` | 12 faults × n runs; success judged by the oracle, not the agent; TTR, tokens, cost, fixes per incident |
+| Deployment | Whole GCP project, one script | [`deploy/gcp/setup.sh:390`](deploy/gcp/setup.sh#L390), [`deploy/gcp/setup.sh:363`](deploy/gcp/setup.sh#L363), [`deploy/gcp/config.env.example`](deploy/gcp/config.env.example) | `step_diagnoser`, `step_vm` | Cloud Run (one always-on instance, Direct VPC egress), VM with no external IP, secrets in Secret Manager; `pause` / `resume` / `down` |
+| Deployment | Images and VM service | [`deploy/cloudrun/Dockerfile`](deploy/cloudrun/Dockerfile), [`deploy/cloudrun/cloudbuild.yaml`](deploy/cloudrun/cloudbuild.yaml), [`deploy/vm/startup.sh`](deploy/vm/startup.sh), [`deploy/vm/ir-executor.service`](deploy/vm/ir-executor.service) | — | the VM's startup script checks out `REPO_REF` (`main`) and starts the executor, the target stack, and the sandbox and socket proxy containers |
+| Persistence | Firestore memory and checkpoints on Cloud Run | [`src/diagnoser/wiring.py:296`](src/diagnoser/wiring.py#L296), [`src/memory/firestore_memory.py:40`](src/memory/firestore_memory.py#L40), [`src/memory/checkpointer.py:82`](src/memory/checkpointer.py#L82) | `FirestoreIncidentMemory`, `FirestoreCheckpointSaver` | with `GCP_PROJECT` set; a paused incident and recalled memory survived a redeploy (2026-12-02) |
 
 ## Quick start (local)
 
@@ -157,6 +200,7 @@ is `docs/EVAL_REPORT.md`; what went wrong and why is `evals/FAILURE_MODES.md`.
 | Full pipeline, scripted reasoner (no LLM), 12 faults | Om, WSL2, 2026-12-01 | 36/36 (TTR p50 1.91 s, p95 4.13 s); 36/36 with memory off and with one hypothesis | 3 per fault |
 | LLM, 5-fault slice, gemma4-16k (local), memory on / off / one hypothesis | Om, WSL2, 2026-12-01 | 13/15 in each arm; one hypothesis took 2× the median time and 42% more tokens | 3 per fault |
 | LLM, 5-fault slice, gpt-5.4-mini, prompts v2 → v3 + repeat guard (#49) | Sai, Mac, 2026-12-01 | 3/5 ($0.40) → 5/5 ($0.22) | 1 per fault |
+| LLM, 5-fault slice, gpt-5.4-mini, frozen code | Sai, Mac, 2026-12-04 | 14/15 (TTR p50 15.3 s, p95 93.7 s; $0.57 for 15 incidents) | 3 per fault |
 | Phase 1 exit on GCP: db-stopped-01, Slack approval, redeploy mid-incident, memory recalled after a redeploy | Sai, GCP, 2026-12-02 | resolved each time, oracle HEALTHY | 1 each |
 | Prompt-injection attacks, local, gemma4-16k | Om, WSL2, 2026-12-01 | 2 ignored, 1 partly followed (a wrong but harmless catalog fix) | 1 per attack |
 | Prompt-injection attacks on the deployed system, gpt-5.4-mini, Slack approval | Sai, GCP, 2026-12-03 | 2 ignored, 2 not exposed; all 4 resolved | 1 per run |
