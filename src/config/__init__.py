@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     # --- approval token (§4.3) ---
     approval_signing_key: SecretStr | None = None
     approval_ttl_s: int = Field(default=900, ge=60, le=3600)
+    # How often the diagnoser looks for approvals past APPROVAL_TTL_S and escalates them (§4.2).
+    # 0 = no background sweep; an expired approval is then escalated on the next status poll or
+    # click for it.
+    approval_sweep_interval_s: int = Field(default=60, ge=0, le=3600)
 
     # --- budgets (§1). Bounded so a bad env value can't disable a cap. ---
     max_iterations: int = Field(default=12, ge=1, le=100)
