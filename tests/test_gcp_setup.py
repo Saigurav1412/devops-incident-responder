@@ -804,10 +804,24 @@ def test_interrupting_the_attack_still_deletes_the_poisoned_record(tmp_path, sig
             stdout=subprocess.DEVNULL,
             start_new_session=True,  # its own process group, as a terminal's foreground job
         )
+
+        # Wait for the FAKE gcloud's own line ("GCLOUD ... compute ssh"), not for setup.sh's
+        # "+ gcloud ... compute ssh" echo. run() prints that echo before it forks, so a signal sent
+        # on it could land between bash's fork and the exec of gcloud. In that window the child
+        # still has bash's trap handler, which only records the signal, and exec discards that,
+        # so the fake slept its full 30 s while bash waited for it before running the trap. The
+        # test then hit its 20 s timeout. Seen in 6 of 40 runs on a loaded Mac, 0 of 40 idle
+        # (#109). The fake prints its line after exec, when every signal has its default action.
+        def fake_ssh_started():
+            return any(
+                line.startswith("GCLOUD ") and " compute ssh " in line
+                for line in log.read_text().splitlines()
+            )
+
         deadline = time.monotonic() + 20
-        while "compute ssh" not in log.read_text() and time.monotonic() < deadline:
+        while not fake_ssh_started() and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert "compute ssh" in log.read_text(), log.read_text()
+        assert fake_ssh_started(), log.read_text()
         os.killpg(proc.pid, sig)  # what Ctrl-C / a closed terminal does: the whole group
         code = proc.wait(timeout=20)
     text = log.read_text()

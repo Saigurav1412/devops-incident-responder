@@ -157,3 +157,4 @@
     - list open PRs before editing shared docs;
     - shorten a timer (here the TTL to 120 s) to test a timeout path live, then remove the override
       and check it's gone.
+- 2026-12-05 (Claude Code): #109 flaky attack-signal test. Reproduced it on my Mac: 0 of 40 runs idle, 6 of 40 with all 10 cores busy, every one a 20 s timeout (INT, TERM and HUP alike). Cause: the test sent the signal on setup.sh's own "+ gcloud … compute ssh" echo, which run() prints before it forks, so the signal could land between fork and exec of the fake gcloud and be lost. Fix (AI-generated, test only): wait for the fake's own "GCLOUD" line. After the fix, 0 of 40 under the same load and 0 of 40 idle. What went wrong first: my first loop ran in a background job, where SIGINT is ignored, so INT "failed" 3 of 3 for a reason unrelated to the bug. Checked SIGINT in a background job: SIG_IGN.
