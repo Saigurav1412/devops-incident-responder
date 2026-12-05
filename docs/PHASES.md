@@ -31,7 +31,7 @@ Goal: both of you can work in parallel for four days without blocking each other
 - [x] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed. → **run 2026-12-02** (`setup.sh check infra secrets vm diagnoser budget`, all exit 0; Firestore pre-existed in us-west1). Scripted 2026-12-01: Sai's project (DECISIONS), `deploy/gcp/setup.sh` does all of it plus Secret Manager, NAT, firewall and the VM; `docs/walkthroughs/gcp-deploy.md`
 - [x] Hello-world Cloud Run service deployed (proves the deploy path on day 1) (superseded: the real diagnoser deployed 2026-12-02, `diagnoser-00001`)
 - [x] GitHub Project board with one issue per feature, guardrail, eval item and deliverable (2026-12-02, Om: board "A4 incident responder", https://github.com/users/OmGhag/projects/2, owned by Om's account because a user-owned repo can only link its owner's projects. 28 issues #57–#84 with labels `feature` 5 / `guardrail` 8 / `eval` 7 / `deliverable` 8; read back from the board: Todo 13 (open), Done 15 (closed, each with its evidence))
-- [x] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; still open: LLM key/spend cap; Firestore checkpointer decided 2026-12-01, own saver)
+- [x] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; Firestore checkpointer decided 2026-12-01, own saver; LLM spend cap decided 2026-12-04, `MAX_TOKENS_PER_DAY`, #101)
   - 2026-12-04 (Om): all decided, DECISIONS rows 2026-12-04: target stack (12 faults), GCP spend, LLM spend cap (`MAX_TOKENS_PER_DAY`, built here), expiring approvals (#100), `/incidents` auth (token storage checked)
 
 **Exit:** contracts merged; `pytest` green in CI; hello-world reachable on Cloud Run.
@@ -94,6 +94,7 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 - [x] Cost numbers: tokens/incident from traces, VM + Cloud Run + Firestore per week (2026-12-03, Sai: deployed median 10,475 tokens ≈ $0.01/incident, n = 8; deployment 1.11 VM-h + 1.06 Cloud Run-h ≈ $0.17; project bill Dec 1–3 $3.15, all credits; ≈ $27/week running, ≈ $1 paused; `evals/results/2026-12-03/sai-gcp-cost.md`. Om, 2026-12-03: the local token numbers in EVAL_REPORT §3 cover the rest; split per DECISIONS 2026-12-03: Om tokens/LLM cost per incident (EVAL_REPORT §3/§7), Sai the GCP bill)
 - [x] **Code freeze end of Dec 3.** After this, only bug fixes needed for the video.
   - 2026-12-03 (Sai): frozen at `main` `3191cc2` (#94 the last code change). `uv run python scripts/capability_map.py --check` passes there, so the README map's line numbers match the frozen code
+  - 2026-12-04 (Om): freeze released for #99–#102 and #107 (`last_failure` reset, approval expiry, daily token cap, fixed target addresses, the dry-run test fix). Sai redeployed `main` `c6abba9` and checked them on GCP (EVAL_REPORT §8); the README map was regenerated in #105. Every committed eval run predates them, so the report's numbers are for the frozen code
 
 **Exit:** all numbers for the report exist in `evals/results/<date>/`.
 
@@ -107,7 +108,7 @@ Thanksgiving is Thu Nov 26. Plan for 2.5 working days, not 4.
 - [ ] Slides (≥10, all five topics, plain wording)
 - [ ] Demo video 5–10 min: every claimed feature triggers, a guardrail engages, a redeploy shows memory surviving
 - [ ] Om's `PROCESS_LOG.md` and Sai's `PROCESS_LOG.md` (200–300 words each, individual)
-- [ ] Submit Dec 5
+- [ ] Submit by Dec 9 (Brightspace due date, Om 2026-12-04; the video is planned for Dec 6–7)
 
 ## Cut list (in order) if Phase 1 slips
 
