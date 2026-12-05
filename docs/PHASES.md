@@ -31,7 +31,7 @@ Goal: both of you can work in parallel for four days without blocking each other
 - [x] GCP: project, Firestore (Native mode), Artifact Registry, two service accounts (`diagnoser-sa`, `executor-sa`), budget alert. Credit request sent if needed. → **run 2026-12-02** (`setup.sh check infra secrets vm diagnoser budget`, all exit 0; Firestore pre-existed in us-west1). Scripted 2026-12-01: Sai's project (DECISIONS), `deploy/gcp/setup.sh` does all of it plus Secret Manager, NAT, firewall and the VM; `docs/walkthroughs/gcp-deploy.md`
 - [x] Hello-world Cloud Run service deployed (proves the deploy path on day 1) (superseded: the real diagnoser deployed 2026-12-02, `diagnoser-00001`)
 - [x] GitHub Project board with one issue per feature, guardrail, eval item and deliverable (2026-12-02, Om: board "A4 incident responder", https://github.com/users/OmGhag/projects/2, owned by Om's account because a user-owned repo can only link its owner's projects. 28 issues #57–#84 with labels `feature` 5 / `guardrail` 8 / `eval` 7 / `deliverable` 8; read back from the board: Todo 13 (open), Done 15 (closed, each with its evidence))
-- [x] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; LLM key/spend cap decided 2026-12-01 (gpt-5.4-mini row); Firestore checkpointer decided 2026-12-01, own saver; the last four Open rows moved to Decided 2026-12-04)
+- [ ] Open decisions in `docs/DECISIONS.md` (section "Open") resolved (eval model resolved 2026-11-30; still open: LLM key/spend cap; Firestore checkpointer decided 2026-12-01, own saver)
 
 **Exit:** contracts merged; `pytest` green in CI; hello-world reachable on Cloud Run.
 
