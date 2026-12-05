@@ -58,6 +58,9 @@ SMOKE_FAULT=api-bad-db-url-01 deploy/gcp/setup.sh smoke
 - Slack shows the proposal: action, params, rationale, rollback. **Approve.**
 - The executor applies the fix; the script ends `agent outcome: resolved · oracle: HEALTHY`.
   Say: the oracle decides, never the agent's claim.
+- **Keep Slack on screen after the click:** the approval message loses its buttons and changes to
+  "Approved by @you · running the fix…", then to "… *resolved*" (#112). Say: the message is the
+  record, and nobody can click a dead button.
 - Optional, in the logs: `hypotheses assessed`, `a2a call done`, `approval accepted`, `fix executed`.
 
 If no replan happens live, show one from a committed run instead (self-correction):
@@ -71,6 +74,7 @@ deploy/gcp/setup.sh smoke           # db-stopped-01 again
 ```
 - When the proposal appears, **Reject**. The graph ends with `outcome=rejected`; nothing was
   executed (the logs show `approval decided` with `reject` and no `fix executed`).
+- Show the message: its buttons are replaced by "Rejected by @you" (#112).
 - Then re-run `deploy/gcp/setup.sh smoke` and approve, so the stack is healthy for scene 5, or
   let scene 5's first incident fix it.
 
@@ -101,7 +105,8 @@ gcloud run services update diagnoser --region=us-west2 --update-env-vars=DEMO_RE
 ```
 - Show the old revision shutting down and the new one serving (console, Revisions tab).
 - **Approve in Slack now.** The new revision resumes the checkpointed graph from Firestore,
-  executes the fix, resolves.
+  executes the fix, resolves. The message still updates to "Approved by … · *resolved*": the
+  click itself carries which message it came from, so a redeploy doesn't lose it.
 - Then show memory: the incident recalled the earlier, verified db-stopped incident from Firestore
   (the warm-up's), across revisions:
 ```bash
