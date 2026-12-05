@@ -133,3 +133,27 @@
     - my first summary said "7 attack runs"; there are 2 local runs plus 4 on GCP;
     - `gh event listen` isn't enabled for this account, so the PR watch fell back to polling.
   - Learned: run the cheap n = 3 before writing a status like "fixed".
+- 2026-12-04 (late) — spec comparison, Om's PRs merged, approval expiry live on GCP (Claude Code)
+  - AI-generated:
+    - the gap list from reading the assignment PDF;
+    - #105's README sections and EVAL_REPORT §5 tables;
+    - the review texts for #99–#103;
+    - the `notes/om.md` conflict resolution;
+    - this handoff.
+  - Verified:
+    - every #105 file:line reference printed and checked;
+    - Om's PRs merged together in a scratch worktree (1069 passed; the 19 failures also fail on
+      plain `main`, same timeout);
+    - GCP: smoke on `c6abba9` resolved;
+    - the three expiry triggers (status poll, background check, late click) each escalated with no
+      fix executed, read from the Cloud Run logs.
+  - Went wrong:
+    - #104 first recorded approval expiry as "not built" while Om's #100 was building it. I hadn't
+      listed the open PRs before writing it; narrowed #104 after;
+    - the first full test run printed only 2 of its 19 failures (`tail -3`), so a 20-minute re-run
+      was needed;
+    - `pkill -f` over ssh matched its own command line and killed the session.
+  - Learned:
+    - list open PRs before editing shared docs;
+    - shorten a timer (here the TTL to 120 s) to test a timeout path live, then remove the override
+      and check it's gone.

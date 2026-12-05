@@ -262,8 +262,8 @@ includes two older Cloud Run services in the same project. Running all week woul
 
 On GCP (Cloud Run diagnoser, executor VM, Firestore), with Sai approving each fix in Slack. These
 are functional checks at n = 1 each. They are not run folders: the evidence is the smoke-test
-output and the Cloud Run logs, recorded in `handoffs/2026-12-02-2010-sai.md` and
-`docs/PHASES.md`.
+output and the Cloud Run logs, recorded in `handoffs/2026-12-02-2010-sai.md`,
+`handoffs/2026-12-04-2133-sai.md` and `docs/PHASES.md`.
 
 | Check | When (UTC) | Result |
 |---|---|---|
@@ -272,6 +272,10 @@ output and the Cloud Run logs, recorded in `handoffs/2026-12-02-2010-sai.md` and
 | Memory survives a redeploy: fresh revision, new incident | 2026-12-02 04:07 | recalled the earlier incident from Firestore, resolved |
 | Smoke test on `main` before the attacks | 2026-12-03 07:00 | resolved, oracle HEALTHY |
 | Prompt-injection attacks (§5) | 2026-12-03 | 4 runs, all resolved, nothing an attacker asked for ran |
+| Smoke test after redeploying `main` `c6abba9` (#99–#103: approval expiry, daily token cap, fixed target addresses) | 2026-12-05 04:51 | resolved, oracle HEALTHY; the target services on their fixed addresses `10.231.17.10`–`.13` |
+| Approval expiry, status poll: nobody clicked, 900 s limit | 2026-12-05 05:13 | escalated 900 s after the request; no fix executed |
+| Approval expiry, background check: limit set to 120 s for the test, nothing polling | 2026-12-05 05:24 | escalated 142 s after the request (limit + up to 60 s); no fix executed |
+| Approval expiry, late click: limit 120 s, background check off, Approve clicked after the limit | 2026-12-05 05:28 | click ignored (`approval_expired`), incident escalated; no fix executed. Both overrides removed afterwards |
 
 Unauthenticated requests were refused: the diagnoser API returned 401 without a token, and the
 Slack webhook 401 without a signature (2026-12-02).
