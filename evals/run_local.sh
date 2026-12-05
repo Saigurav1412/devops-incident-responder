@@ -73,9 +73,11 @@ preflight() {
   command -v docker >/dev/null || die "docker not found"
   command -v uv >/dev/null || die "uv not found"
   command -v curl >/dev/null || die "curl not found"
-  if ! docker info >/dev/null 2>&1; then
-    [ "$DRY_RUN" = "1" ] || die "the Docker daemon isn't reachable (is Docker running?)"
-    printf "    (dry run) the Docker daemon isn't reachable\n" >&2
+  # Not in a dry run: `docker info` can hang for minutes while Docker Desktop is stopped (macOS),
+  # and a dry run starts nothing that needs the daemon. That hang made 19 tests in
+  # tests/test_run_local.py time out on Sai's Mac (handoffs/2026-12-04-2133-sai.md).
+  if [ "$DRY_RUN" != "1" ] && ! docker info >/dev/null 2>&1; then
+    die "the Docker daemon isn't reachable (is Docker running?)"
   fi
   [ -f "$ENV_FILE" ] || die "$ENV_FILE not found (copy .env.example and set APPROVAL_SIGNING_KEY)"
   [ -n "$(env_value APPROVAL_SIGNING_KEY)" ] || die "$ENV_FILE has no APPROVAL_SIGNING_KEY"

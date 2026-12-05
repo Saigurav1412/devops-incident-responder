@@ -360,3 +360,18 @@ def test_a_failed_eval_never_puts_its_log_into_an_older_run(tmp_path):
     r = _keep_fn(tmp_path, "line\n", 0, old_run, before=str(old_run))
     assert r.returncode == 0 and "not kept" in r.stderr, r.stderr
     assert not (old_run / "executor.log").exists()
+
+
+def test_a_dry_run_never_waits_for_the_docker_daemon(tmp_path):
+    # `docker info` hangs while Docker Desktop is stopped (macOS): a dry run must not call it.
+    # A fake docker that sleeps stands in for the hang; the dry run must finish well before it.
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "docker-calls"
+    docker = fake_bin / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$*" >> {calls}\nsleep 30\n')
+    docker.chmod(0o755)
+    env = {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}
+    r = _run(tmp_path, "scripted", env_lines=[KEY], extra_env=env)
+    assert r.returncode == 0, r.stderr
+    assert not calls.exists() or "info" not in calls.read_text()
