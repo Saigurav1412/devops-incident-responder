@@ -281,10 +281,17 @@ class SlackNotifier:
         return await self.notice("budget_exceeded", incident_id, f"It hit {cap}.")
 
     async def token_cap_reached(self, used: int, cap: int) -> bool:
-        """Once per UTC day: a refused alert after the first says nothing new."""
+        """Once per UTC day: a refused alert after the first says nothing new.
+
+        The day is marked only once a notice went through (Om, #112 review): if Slack is down at
+        the first refusal, the next refused alert tries again instead of staying silent all day.
+        Two refusals racing over the same post could both send one; harmless.
+        """
         today = self.today()
         if self._token_cap_noticed_on == today:
             return False
-        self._token_cap_noticed_on = today
         detail = f"Tokens used today: {used:,} of {cap:,}."
-        return await self.notice("token_cap_reached", None, detail)
+        sent = await self.notice("token_cap_reached", None, detail)
+        if sent:
+            self._token_cap_noticed_on = today
+        return sent
