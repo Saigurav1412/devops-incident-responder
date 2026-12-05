@@ -282,7 +282,7 @@ includes two older Cloud Run services in the same project. Running all week woul
 On GCP (Cloud Run diagnoser, executor VM, Firestore), with Sai approving each fix in Slack. These
 are functional checks at n = 1 each. They are not run folders: the evidence is the smoke-test
 output and the Cloud Run logs, recorded in `handoffs/2026-12-02-2010-sai.md`,
-`handoffs/2026-12-04-2133-sai.md` and `docs/PHASES.md`.
+`handoffs/2026-12-04-2133-sai.md`, `handoffs/2026-12-05-0200-sai.md` and `docs/PHASES.md`.
 
 | Check | When (UTC) | Result |
 |---|---|---|
@@ -295,6 +295,10 @@ output and the Cloud Run logs, recorded in `handoffs/2026-12-02-2010-sai.md`,
 | Approval expiry, status poll: nobody clicked, 900 s limit | 2026-12-05 05:13 | escalated 900 s after the request; no fix executed |
 | Approval expiry, background check: limit set to 120 s for the test, nothing polling | 2026-12-05 05:24 | escalated 142 s after the request (limit + up to 60 s); no fix executed |
 | Approval expiry, late click: limit 120 s, background check off, Approve clicked after the limit | 2026-12-05 05:28 | click ignored (`approval_expired`), incident escalated; no fix executed. Both overrides removed afterwards |
+| Slack notices (#111, #112/#113) after redeploying `main` `52881c8`. Expiry, nobody clicked, 900 s limit | 2026-12-05 09:46 | escalated (`approval_expired`); the approval message lost its buttons and said it expired, and an escalation notice gave the reason and the 900 s limit |
+| Slack notices: Reject clicked | 2026-12-05 09:50 | rejected, no fix ran; the message lost its buttons and read "Rejected by" the approver |
+| Slack notices: late click, limit 120 s, background check off | 2026-12-05 09:56 | click ignored (`approval_expired`), escalated, no fix ran; the message showed "Expired", the clicker got a private "Too late" reply, and one escalation notice was posted. Both overrides removed afterwards |
+| Slack notices: Approve clicked | 2026-12-05 09:58 | resolved, oracle HEALTHY; the message lost its buttons and read "resolved" |
 
 Unauthenticated requests were refused: the diagnoser API returned 401 without a token, and the
 Slack webhook 401 without a signature (2026-12-02).
