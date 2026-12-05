@@ -132,6 +132,43 @@ def last_remediation(state: IncidentState) -> Observation | None:
     return None
 
 
+# Why an incident ended as "escalated", read off its final state (INTERFACES §1 routes). Used
+# for the escalate node's log line and for the Slack notice (approval/notices.py, #111).
+ESCALATION_REASONS = (
+    "approval_expired",  # nobody decided within APPROVAL_TTL_S (request_approval --expired-->)
+    "fix_not_applied",  # an approved fix the executor refused or failed (execute_fix -->)
+    "no_valid_proposal",  # a confirmed cause, but the reasoner gave no valid fix (propose_fix -->)
+    "out_of_replans",  # every hypothesis refuted with MAX_REPLANS used up
+    "no_hypotheses",  # a plan with nothing left to test (plan_hypotheses -->)
+    "unknown",
+)
+
+
+def escalation_reason(state: IncidentState, max_replans: int) -> str:
+    """Which of the escalate routes this state took. Checked in route order, from state alone.
+
+    WHY not a new state field: IncidentState is a contract (INTERFACES §1), and every route to
+    escalate leaves a distinct trace in it: plan_hypotheses clears `proposed` and `approval`, so
+    an "approve"/"expired" decision is always for the current proposal. One overlap: an empty
+    plan on the last allowed replan reads as `out_of_replans` (both are true then).
+    """
+    approval, proposed = state["approval"], state["proposed"]
+    if approval is not None and approval.decision == "expired":
+        return "approval_expired"
+    remediation = last_remediation(state)
+    if approval is not None and approval.decision == "approve" and remediation is not None:
+        if not fix_applied(remediation):
+            return "fix_not_applied"
+    hypotheses = state["hypotheses"]
+    if proposed is None and any(h.status == "confirmed" for h in hypotheses):
+        return "no_valid_proposal"
+    if state["budget"].replans >= max_replans:
+        return "out_of_replans"
+    if not hypotheses or all(h.status == "refuted" for h in hypotheses):
+        return "no_hypotheses"
+    return "unknown"
+
+
 def _alert_text(alert: Alert) -> str:
     """The alert part of a memory key: `<service> <summary>` (what recall matched on before)."""
     return f"{alert.service} {alert.summary}"
@@ -666,13 +703,16 @@ class DiagnoserNodes:
         return {"outcome": "resolved"}
 
     async def escalate(self, state: IncidentState) -> dict[str, Any]:
-        """Hand the incident to a human: out of replans, an empty plan, or an approved fix the
-        executor didn't apply (see route_after_execute). TODO(sai): Slack notice (Phase 1)."""
-        self._log(state, "incident escalated", replans=state["budget"].replans)
+        """Hand the incident to a human: out of replans, an empty plan, no valid fix, an approved
+        fix the executor didn't apply (see route_after_execute), or an expired approval. The
+        Slack notice is posted by whoever ran the graph (diagnoser/service.py `_after_run`, #111),
+        so the graph itself stays free of Slack and the eval harness runs it unchanged."""
+        reason = escalation_reason(state, self.deps.settings.max_replans)
+        self._log(state, "incident escalated", replans=state["budget"].replans, reason=reason)
         return {"outcome": "escalated"}
 
     async def budget_exceeded(self, state: IncidentState) -> dict[str, Any]:
-        """A budget cap was hit. TODO(sai): Slack notice (INTERFACES §1), Phase 1."""
+        """A budget cap was hit. The Slack notice comes from the service, as for `escalate`."""
         reason = budget_exceeded_reason(state["budget"], self.deps.settings, self.deps.clock())
         self._log(state, "budget exceeded", reason=reason)
         return {"outcome": "budget_exceeded"}

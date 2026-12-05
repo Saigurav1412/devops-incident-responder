@@ -63,12 +63,22 @@ def signed(body: bytes, clock: FakeClock, secret: str = SECRET) -> dict[str, str
     }
 
 
-def click_body(action: str, value: str, user: str = APPROVER, kind: str = "block_actions") -> bytes:
+def click_body(
+    action: str,
+    value: str,
+    user: str = APPROVER,
+    kind: str = "block_actions",
+    container: dict | None = None,
+) -> bytes:
+    """A signed-able interaction body. `container` = Slack's {"channel_id", "message_ts"} for
+    the clicked message (left out by default, like the eval harness's clicks)."""
     payload = {
         "type": kind,
         "user": {"id": user},
         "actions": [{"action_id": action, "block_id": "incident_approval", "value": value}],
     }
+    if container is not None:
+        payload["container"] = {"type": "message", **container}
     return urlencode({"payload": json.dumps(payload)}).encode()
 
 

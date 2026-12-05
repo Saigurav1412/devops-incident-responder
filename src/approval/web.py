@@ -55,6 +55,8 @@ async def _resume_in_background(
         )
     except Exception as exc:  # noqa: BLE001 — last-resort guard for a background task
         log.error("slack interaction failed", extra={"error": type(exc).__name__})
+        if handler.notifier is not None:  # #111: the clicker would otherwise see nothing
+            await handler.notifier.notice("resume_failed", None, f"Error: {type(exc).__name__}")
 
 
 def create_slack_router(handler: SlackApprovalHandler) -> APIRouter:
