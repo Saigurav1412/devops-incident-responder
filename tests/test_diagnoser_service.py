@@ -49,14 +49,30 @@ def one_fix_reasoner() -> ScriptedReasoner:
 
 
 class RecordingPoster:
+    """Records posts (and, like the real poster, updates and ephemeral replies). Each post gets
+    a Slack-style ts, so the service can remember where an approval message went."""
+
     def __init__(self, fail: bool = False) -> None:
         self.sent: list[tuple[str, dict]] = []
+        self.updated: list[tuple[str, str, dict]] = []
+        self.ephemeral: list[tuple[str, str, dict]] = []
         self.fail = fail
 
-    async def post_message(self, channel, message) -> None:
+    async def post_message(self, channel, message) -> str:
         if self.fail:
             raise SlackApiError("channel_not_found")
         self.sent.append((channel, message))
+        return f"1700000000.{len(self.sent):06d}"
+
+    async def update_message(self, channel, ts, message) -> None:
+        if self.fail:
+            raise SlackApiError("channel_not_found")
+        self.updated.append((channel, ts, message))
+
+    async def post_ephemeral(self, channel, user, message) -> None:
+        if self.fail:
+            raise SlackApiError("channel_not_found")
+        self.ephemeral.append((channel, user, message))
 
     def approve_value(self, index: int = -1) -> str:
         """The Approve button's value from the index-th posted message."""
@@ -197,7 +213,7 @@ def test_reject_over_http_ends_incident():
 
 
 def test_second_approval_is_posted_when_the_first_fix_fails_its_health_check():
-    """The case the on_pause hook exists for: without it the incident would wait for an
+    """The case the on_result hook exists for: without it the incident would wait for an
     approval nobody was asked for."""
     reasoner = ScriptedReasoner(
         plans=[[hyp("postgres is down")], [hyp("db password changed")]],
@@ -227,11 +243,15 @@ def test_second_approval_is_posted_when_the_first_fix_fails_its_health_check():
     assert s.status(incident_id).json()["outcome"] == "resolved"
 
 
-def test_incident_that_needs_no_approval_posts_nothing():
+def test_an_escalation_without_an_approval_posts_one_notice():
+    # #111: before, nobody heard about this incident. Now one notice, and no approval message.
     s = Service(reasoner=ScriptedReasoner(plans=[[]]))  # nothing to test -> escalated
     incident_id = s.start().json()["incident_id"]
     assert s.status(incident_id).json()["outcome"] == "escalated"
-    assert s.poster.sent == []
+    assert len(s.poster.sent) == 1
+    text = str(s.poster.sent[0][1])
+    assert "Incident escalated" in text and incident_id in text
+    assert "no hypothesis left to test" in text
 
 
 def test_each_alert_gets_its_own_incident():
@@ -271,7 +291,11 @@ def test_crash_inside_the_graph_is_logged_not_raised(caplog):
 
     assert response.status_code == 202
     assert any(r.getMessage() == "incident run failed" for r in caplog.records)
-    assert s.poster.sent == []
+    # #111: one notice naming the error TYPE only; the message could hold untrusted text.
+    assert len(s.poster.sent) == 1
+    text = str(s.poster.sent[0][1])
+    assert "Incident run failed" in text and "RuntimeError" in text
+    assert "model API down" not in text
 
 
 # ---------------------------------------------------------------------------------------------
@@ -300,7 +324,12 @@ def test_new_incidents_get_429_once_todays_tokens_reach_the_cap(caplog):
     assert refused.status_code == 429
     assert refused.json()["detail"] == "daily_token_cap_reached"
     assert "daily token cap reached" in caplog.text
-    assert len(s.poster.sent) == 2  # the refused alert never reached the agent
+    # The refused alert never reached the agent; #111: one notice that alerts are being refused.
+    assert len(s.poster.sent) == 3
+    assert "daily token cap reached" in str(s.poster.sent[2][1])
+    assert "8,000 of 8,000" in str(s.poster.sent[2][1])
+    assert s.start().status_code == 429
+    assert len(s.poster.sent) == 3  # once per UTC day, not once per refused alert
 
     # A new UTC day starts the count again.
     s.clock.now += timedelta(days=1)

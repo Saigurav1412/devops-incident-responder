@@ -25,6 +25,11 @@ EXPIRY (INTERFACES §4.2): an approval nobody decided within APPROVAL_TTL_S ends
 APPROVAL_EXPIRED_BY), which routes to the escalate node. It is called by the diagnoser's
 background sweep, by every status poll, and by a click that arrives too late. Expiry can only stop
 a fix, never run one.
+
+TELLING PEOPLE (#111): with a `notifier` (approval/notices.py), a decision or an expiry replaces the
+approval message's buttons with what happened, and an ignored click gets an ephemeral reply that
+only the clicker sees. After any resume, `on_result` gets the graph's result: the service posts the
+next approval message, or a notice if the incident ended escalated or over budget.
 """
 
 from __future__ import annotations
@@ -41,6 +46,13 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from approval.messages import APPROVE_ACTION, REJECT_ACTION
+from approval.notices import (
+    MessageRef,
+    SlackNotifier,
+    mention,
+    valid_channel_id,
+    valid_message_ts,
+)
 from approval.slack_signature import SlackSignatureError, verify_slack_request
 from config import Settings
 from contracts import APPROVAL_EXPIRED_BY, ApprovalDecision, ProposedAction
@@ -73,6 +85,15 @@ class ApprovalClick:
     decision: Literal["approve", "reject"]
     incident_id: str
     action_id: str
+    # Where the clicked message is (Slack's `container`), for updating it and for an ephemeral
+    # reply. None when the payload doesn't say or the values don't look like Slack ids.
+    channel_id: str | None = None
+    message_ts: str | None = None
+
+    def message_ref(self) -> MessageRef | None:
+        if self.channel_id and self.message_ts:
+            return MessageRef(self.channel_id, self.message_ts)
+        return None
 
 
 @dataclass(frozen=True)
@@ -113,11 +134,17 @@ def parse_click(body: bytes) -> ApprovalClick:
     decisions = {APPROVE_ACTION: "approve", REJECT_ACTION: "reject"}
     if action_name not in decisions or not isinstance(user_id, str):
         raise MalformedClickError("unknown_action")
+    # Optional: used only to update the clicked message and reply to the clicker, never to
+    # decide anything. Validated as Slack ids, so a value can't be anything else.
+    container = payload.get("container")
+    container = container if isinstance(container, dict) else {}
     return ApprovalClick(
         user_id=user_id,
         decision=decisions[action_name],
         incident_id=value.incident_id,
         action_id=value.action_id,
+        channel_id=valid_channel_id(container.get("channel_id")),
+        message_ts=valid_message_ts(container.get("message_ts")),
     )
 
 
@@ -129,16 +156,19 @@ class SlackApprovalHandler:
         graph: CompiledStateGraph,
         settings: Settings,
         clock: Any,  # Callable[[], datetime]; Any keeps the tests' FakeClock simple
-        on_pause: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_result: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        notifier: SlackNotifier | None = None,
     ) -> None:
         self.graph = graph
         self.settings = settings
         self.clock = clock
-        # Called with the new pause payload when a resume ends in ANOTHER approval pause (the fix
-        # failed its health check, the graph replanned and proposed a new fix). Without it the
-        # incident would wait for an approval nobody was asked for. The service passes a
-        # function that posts the new approval message to Slack.
-        self.on_pause = on_pause
+        # Called with (incident_id, the graph's result) after every resume, by a click or an
+        # expiry. The service uses it to post the NEXT approval message when a resume ends in
+        # another approval pause (the fix failed its health check, the graph proposed a new
+        # one; without it the incident would wait for an approval nobody was asked for), and a
+        # notice when it ended escalated or over budget (#111).
+        self.on_result = on_result
+        self.notifier = notifier
         # Serialises check-then-resume, so two approvers clicking at the same moment can't both
         # pass check 4 and resume the same incident twice. NOTE: only within one process; with
         # several Cloud Run instances this needs a Firestore transaction (not built yet).
@@ -165,33 +195,103 @@ class SlackApprovalHandler:
 
         if click.user_id not in self.settings.approver_ids:
             # Empty allowlist = nobody may approve (fails closed).
+            await self._tell(click, "approver_not_allowed")
             return self._ignored("approver_not_allowed", click)
 
+        expired: tuple[ProposedAction, dict[str, Any]] | None = None
         async with self._lock:
             proposed, problem = await self._pending_proposal(click)
             if problem == "approval_expired":
                 # Too late to decide: mint nothing, and escalate so the incident doesn't wait
                 # forever for a click that can no longer count.
-                await self._escalate_expired(click.incident_id)
-            if proposed is None:
-                return self._ignored(problem, click)
-            decision = self._decision(click, proposed)
-            log.info(
-                "approval accepted",
-                extra={
-                    "incident_id": click.incident_id,
-                    "action_id": click.action_id,
-                    "decision": decision.decision,
-                    "approver": click.user_id,
-                },
-            )
-            final = await self.graph.ainvoke(
-                resume_with(decision), thread_config(click.incident_id)
-            )
-        # Outside the lock: posting to Slack is slow and doesn't touch the graph.
-        if "__interrupt__" in final and self.on_pause is not None:
-            await self.on_pause(final["__interrupt__"][0].value)
+                expired = await self._escalate_expired(click.incident_id)
+            if proposed is not None:
+                decision = self._decision(click, proposed)
+                log.info(
+                    "approval accepted",
+                    extra={
+                        "incident_id": click.incident_id,
+                        "action_id": click.action_id,
+                        "decision": decision.decision,
+                        "approver": click.user_id,
+                    },
+                )
+                if decision.decision == "approve":
+                    # Before the fix runs (it can take a while): nobody else clicks meanwhile.
+                    await self._close(
+                        click.incident_id,
+                        f"Approved by {mention(click.user_id)} · running the fix…",
+                        proposed,
+                        click.message_ref(),
+                    )
+                final = await self.graph.ainvoke(
+                    resume_with(decision), thread_config(click.incident_id)
+                )
+
+        # Outside the lock: Slack calls are slow and don't touch the graph.
+        if proposed is None:
+            if expired is not None:
+                await self._after_expiry(click.incident_id, *expired, ref=click.message_ref())
+            elif problem == "stale_action_id" and click.message_ref() is not None:
+                # Only the clicked (older) message; the current one stays open.
+                await self._close(
+                    click.incident_id,
+                    "Replaced by a newer proposal: decide on the newest approval message.",
+                    None,
+                    click.message_ref(),
+                )
+            await self._tell(click, problem)
+            return self._ignored(problem, click)
+
+        verb = "Approved" if decision.decision == "approve" else "Rejected"
+        status = f"{verb} by {mention(click.user_id)} · {self._result_words(final)}"
+        await self._close(click.incident_id, status, proposed, click.message_ref())
+        if self.on_result is not None:
+            await self.on_result(click.incident_id, final)
         return InteractionResult("resumed", decision.decision, outcome=final.get("outcome"))
+
+    @staticmethod
+    def _result_words(final: dict[str, Any]) -> str:
+        """What a resume ended in, for the closed approval message (our own words only)."""
+        if "__interrupt__" in final:
+            return "the fix didn't heal the service; a new fix is proposed below"
+        return {
+            "resolved": "fix applied and health check passed: *resolved*",
+            "rejected": "no fix run; incident closed as *rejected*",
+            "escalated": "*escalated* to a person (see the notice below)",
+            "budget_exceeded": "stopped: a budget cap was hit (see the notice below)",
+        }.get(final.get("outcome") or "", f"outcome: {final.get('outcome')}")
+
+    async def _close(
+        self,
+        incident_id: str,
+        status: str,
+        proposed: ProposedAction | None,
+        ref: MessageRef | None,
+    ) -> None:
+        if self.notifier is not None:
+            await self.notifier.close_approval(incident_id, status, proposed, ref)
+
+    async def _tell(self, click: ApprovalClick, reason: str) -> None:
+        if self.notifier is not None:
+            await self.notifier.tell_clicker(click.channel_id, click.user_id, reason)
+
+    async def _after_expiry(
+        self,
+        incident_id: str,
+        proposed: ProposedAction,
+        final: dict[str, Any],
+        ref: MessageRef | None = None,
+    ) -> None:
+        """Close the expired approval message, then let the service post its notice."""
+        await self._close(
+            incident_id,
+            f"Expired: no decision within {self.settings.approval_ttl_s} s · *escalated*",
+            proposed,
+            ref,
+        )
+        if self.on_result is not None:
+            await self.on_result(incident_id, final)
 
     async def expire_if_due(self, incident_id: str) -> Literal["expired", "waiting", "not_waiting"]:
         """Escalate `incident_id` if it has waited for approval longer than APPROVAL_TTL_S.
@@ -206,8 +306,10 @@ class SlackApprovalHandler:
                 return "not_waiting"
             if not self._is_expired(pause):
                 return "waiting"
-            await self._escalate_expired(incident_id, pause)
-            return "expired"
+            expired = await self._escalate_expired(incident_id, pause)
+        if expired is not None:  # outside the lock, like a click's Slack calls
+            await self._after_expiry(incident_id, *expired)
+        return "expired"
 
     async def _approval_pause(self, incident_id: str) -> dict[str, Any] | None:
         """The pending approval interrupt's payload, or None if the incident isn't waiting."""
@@ -228,11 +330,12 @@ class SlackApprovalHandler:
 
     async def _escalate_expired(
         self, incident_id: str, pause: dict[str, Any] | None = None
-    ) -> None:
-        """Resume the paused graph with an "expired" decision. Caller holds the lock."""
+    ) -> tuple[ProposedAction, dict[str, Any]] | None:
+        """Resume the paused graph with an "expired" decision. Caller holds the lock.
+        Returns (the expired proposal, the graph's result), or None if it wasn't waiting."""
         pause = pause or await self._approval_pause(incident_id)
         if pause is None:
-            return
+            return None
         proposed = ProposedAction.model_validate(pause["proposed"])
         decision = ApprovalDecision(
             action_id=proposed.action_id,
@@ -249,7 +352,8 @@ class SlackApprovalHandler:
                 "approval_ttl_s": self.settings.approval_ttl_s,
             },
         )
-        await self.graph.ainvoke(resume_with(decision), thread_config(incident_id))
+        final = await self.graph.ainvoke(resume_with(decision), thread_config(incident_id))
+        return proposed, final
 
     async def _pending_proposal(self, click: ApprovalClick) -> tuple[ProposedAction | None, str]:
         """Checks 4-6, against the checkpoint. Returns (proposal, "") or (None, reason)."""

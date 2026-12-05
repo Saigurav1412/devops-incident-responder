@@ -590,7 +590,21 @@ Implemented in `src/approval/` (`slack_signature.py`, `messages.py`, `handler.py
   `approval_message()` to `SLACK_CHANNEL_ID` via `chat.postMessage` (`SLACK_BOT_TOKEN`); a Slack
   `{"ok": false}` reply raises `SlackApiError(error)`. The caller that runs the graph posts it when
   `ainvoke` returns `__interrupt__`.
-- Not built yet: updating the Slack message after a decision or an expiry, and cross-instance locking.
+- Telling people (#111, `approval/notices.py` `SlackNotifier`; every Slack failure there is logged,
+  never raised, so it can't change an incident):
+  - a decision or an expiry replaces the approval message's buttons with the result (`chat.update`:
+    "Approved by @x · running the fix…", then "… *resolved*"; "Rejected by @x"; "Expired …
+    *escalated*"). The message is found from the click's `container` (channel, ts), or, for an
+    expiry with no click, from the `ts` that `chat.postMessage` returned (in memory per process);
+  - an ignored click (not on the allowlist, already decided, replaced, too late) gets a
+    `chat.postEphemeral` reply that only the clicker sees;
+  - a new message in `SLACK_CHANNEL_ID` when an incident ends `escalated` (with the reason:
+    `approval_expired`, `fix_not_applied`, `no_valid_proposal`, `out_of_replans`, `no_hypotheses`,
+    from `diagnoser.nodes.escalation_reason`) or `budget_exceeded` (which cap), when a run crashes
+    (error type only), when an approval message couldn't be posted, when a click's background
+    resume failed, and once per UTC day when `MAX_TOKENS_PER_DAY` starts refusing alerts.
+  - Notices carry only fixed wording, ids, reason codes and numbers: never alert or LLM text.
+- Not built yet: cross-instance locking.
 
 ### 4.3 Approval token
 Implemented in `src/contracts/approval_token.py` (`mint`, `verify`), shared by both sides so the
