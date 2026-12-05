@@ -16,6 +16,10 @@ HOW AN INCIDENT FLOWS THROUGH IT:
      proposed a new one), the handler calls the same `_notify_if_paused`, so the human is asked
      again instead of the incident waiting silently.
   4. The caller polls GET /incidents/{id} until `outcome` is not "open".
+  5. If nobody decides within APPROVAL_TTL_S, the incident is escalated (INTERFACES §4.2). A
+     background sweep checks every APPROVAL_SWEEP_INTERVAL_S the incidents this process has seen
+     pause; every status poll and every late click checks too. The poll and the click are what
+     catch an incident paused before a restart, because the sweep's list lives in memory.
 
 WHY intake has its own token: Slack must be able to reach /slack/interactions, so the service
 can't sit behind Cloud Run IAM. Without a check on /incidents, anyone on the internet could start
@@ -27,10 +31,13 @@ exist yet), so there is no module-level `app` for uvicorn; `create_service()` ta
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
@@ -97,11 +104,20 @@ class DiagnoserService:
         self.approvals = SlackApprovalHandler(
             self.graph, self.settings, deps.clock, on_pause=self._notify_if_paused
         )
+        # For the daily spend cap: which incidents this process started on which UTC day. Their
+        # token counts are read from the checkpoints, so tokens spent after an approval count too.
+        self.started_on: dict[str, date] = {}
+        # Incidents this process has seen pause for approval: what the expiry sweep checks.
+        # In memory on purpose (no Firestore scan every minute); after a restart, a status poll
+        # or a click re-adds a still-waiting incident or escalates an expired one.
+        self.awaiting_approval: set[str] = set()
 
     async def _notify_if_paused(self, pause: dict[str, Any]) -> None:
         """Ask a human in Slack. A Slack failure is logged loudly, not raised: the incident stays
-        safely paused (nothing runs without approval), but nobody knows it's waiting.
-        TODO(sai): retry, or escalate when the approval message can't be posted."""
+        safely paused (nothing runs without approval), but nobody knows it's waiting. It is
+        still escalated when the approval expires (APPROVAL_TTL_S)."""
+        if pause.get("incident_id"):
+            self.awaiting_approval.add(pause["incident_id"])
         try:
             await request_approval_in_slack(self.poster, self.settings, pause)
             log.info("approval requested", extra={"incident_id": pause.get("incident_id")})
@@ -125,12 +141,68 @@ class DiagnoserService:
         if "__interrupt__" in result:
             await self._notify_if_paused(result["__interrupt__"][0].value)
 
+    async def tokens_used_today(self) -> int:
+        """LLM tokens used so far by the incidents this process started today (UTC)."""
+        today = self.deps.clock().date()
+        # Forget earlier days, so the dict doesn't grow for the life of the process.
+        self.started_on = {i: d for i, d in self.started_on.items() if d == today}
+        used = 0
+        for incident_id in self.started_on:
+            values = (await self.graph.aget_state(thread_config(incident_id))).values
+            if values:
+                used += values["budget"].tokens
+        return used
+
+    async def admit(self, incident_id: str) -> bool:
+        """Record a new incident, or refuse it if today's token cap is spent (0 = no cap).
+
+        WHY: the incident API is public behind one bearer token, and every incident spends LLM
+        tokens on Sai's key. MAX_TOKENS_PER_INCIDENT bounds one incident; this bounds a day, so
+        a leaked token or a runaway caller costs at most about the cap plus the incidents already
+        running (each bounded by MAX_TOKENS_PER_INCIDENT). Counted per process: a restart starts
+        the day's count again.
+        """
+        cap = self.settings.max_tokens_per_day
+        if cap > 0:
+            used = await self.tokens_used_today()
+            if used >= cap:
+                log.warning("daily token cap reached", extra={"used": used, "cap": cap})
+                return False
+        self.started_on[incident_id] = self.deps.clock().date()
+        return True
+
+    async def sweep_expired_approvals(self) -> int:
+        """Escalate every known incident whose approval has expired. Returns how many."""
+        expired = 0
+        for incident_id in sorted(self.awaiting_approval):
+            try:
+                state = await self.approvals.expire_if_due(incident_id)
+            except Exception as exc:  # noqa: BLE001 — one bad incident mustn't stop the sweep
+                log.error(
+                    "approval expiry check failed",
+                    extra={"incident_id": incident_id, "error": type(exc).__name__},
+                )
+                continue
+            if state != "waiting":
+                self.awaiting_approval.discard(incident_id)
+            expired += state == "expired"
+        return expired
+
+    async def run_expiry_sweeps(self, interval_s: float) -> None:
+        """Background loop for the app's lifetime: one sweep every `interval_s` seconds."""
+        while True:
+            await asyncio.sleep(interval_s)
+            await self.sweep_expired_approvals()
+
     async def status(self, incident_id: str) -> dict[str, Any] | None:
         """A summary safe to return to API callers, or None for an unknown incident.
 
         Deliberately leaves out `observations` (raw command output: large, and untrusted) and
         anything token-like. `waiting_for_approval` is true while a human decision is pending.
+        An approval past APPROVAL_TTL_S is escalated first, so a poller sees `escalated`.
         """
+        if await self.approvals.expire_if_due(incident_id) == "waiting":
+            self.awaiting_approval.add(incident_id)  # e.g. paused before this process started
         snapshot = await self.graph.aget_state(thread_config(incident_id))
         values = snapshot.values
         if not values:
@@ -171,7 +243,13 @@ def create_service(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        interval = deps.settings.approval_sweep_interval_s
+        sweeper = asyncio.create_task(service.run_expiry_sweeps(interval)) if interval > 0 else None
         yield
+        if sweeper is not None:
+            sweeper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweeper
         for close in on_shutdown:
             try:
                 await close()
@@ -186,6 +264,8 @@ def create_service(
     async def start_incident(alert: Alert, background: BackgroundTasks) -> dict[str, str]:
         # FastAPI has already validated the body as an Alert (unknown fields -> 422).
         incident_id = str(uuid.uuid4())
+        if not await service.admit(incident_id):
+            raise HTTPException(status_code=429, detail="daily_token_cap_reached")
         log.info(
             "incident accepted",
             extra={"incident_id": incident_id, "alert_id": alert.alert_id, "source": alert.source},

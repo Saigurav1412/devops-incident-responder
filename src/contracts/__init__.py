@@ -14,6 +14,7 @@ CONTRACT_VERSION, and ask the other person to review (AGENTS.md rule 11).
 """
 
 from contracts.models import (
+    APPROVAL_EXPIRED_BY,
     Alert,
     ApprovalDecision,
     Budget,
@@ -38,9 +39,11 @@ from contracts.models import (
 # 0.3: FaultSpec.expected_params; EpisodeRecord.approval_wait_s, agent_outcome (PR #13);
 # 0.4: Budget.tokens_in / tokens_out (PR #19);
 # 0.5: EpisodeRecord.remediations_applied + alert_summary, float values in EpisodeRecord.config (PR #22)
-CONTRACT_VERSION = "0.5"
+# 0.6: ApprovalDecision.decision "expired" + APPROVAL_EXPIRED_BY (approvals that time out escalate)
+CONTRACT_VERSION = "0.6"
 
 __all__ = [
+    "APPROVAL_EXPIRED_BY",
     "CONTRACT_VERSION",
     "Alert",
     "ApprovalDecision",
