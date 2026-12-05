@@ -111,6 +111,9 @@ class ScriptFaultOps:
         self.last_failure: dict[str, object] | None = None
 
     async def _run(self, script: Path, fault_id: str, step: str) -> bool:
+        # Cleared first (Sai's #94 review): last_failure then always describes the latest script,
+        # never a failure left over from an earlier step or fault.
+        self.last_failure = None
         loop = asyncio.get_running_loop()
         started = loop.time()
         # Output goes to a temporary file, not a pipe: a script is done when it exits, even if a

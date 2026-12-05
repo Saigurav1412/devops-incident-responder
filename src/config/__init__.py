@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     # --- approval token (§4.3) ---
     approval_signing_key: SecretStr | None = None
     approval_ttl_s: int = Field(default=900, ge=60, le=3600)
+    # How often the diagnoser looks for approvals past APPROVAL_TTL_S and escalates them (§4.2).
+    # 0 = no background sweep; an expired approval is then escalated on the next status poll or
+    # click for it.
+    approval_sweep_interval_s: int = Field(default=60, ge=0, le=3600)
 
     # --- budgets (§1). Bounded so a bad env value can't disable a cap. ---
     max_iterations: int = Field(default=12, ge=1, le=100)
@@ -92,6 +96,10 @@ class Settings(BaseSettings):
     max_tool_calls: int = Field(default=30, ge=1, le=500)
     max_tokens_per_incident: int = Field(default=150_000, ge=1_000, le=2_000_000)
     max_wall_clock_s: int = Field(default=600, ge=30, le=7200)
+    # Spend cap across incidents (DECISIONS 2026-12-04): POST /incidents answers 429 once the
+    # incidents started this UTC day have used this many LLM tokens. 0 = no cap (local runs and
+    # evals, which spend more than a day's cap on purpose); the GCP deployment sets it.
+    max_tokens_per_day: int = Field(default=0, ge=0, le=100_000_000)
 
     # --- ablation switches (§5) ---
     memory_enabled: bool = True

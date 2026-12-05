@@ -7,7 +7,9 @@ returns, so after POST /incidents the graph has already run to its pause or its 
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -270,3 +272,120 @@ def test_crash_inside_the_graph_is_logged_not_raised(caplog):
     assert response.status_code == 202
     assert any(r.getMessage() == "incident run failed" for r in caplog.records)
     assert s.poster.sent == []
+
+
+# ---------------------------------------------------------------------------------------------
+# Daily token cap (DECISIONS 2026-12-04)
+# ---------------------------------------------------------------------------------------------
+
+
+def _reasoner_for(incidents: int, tokens_per_call: int) -> ScriptedReasoner:
+    # One incident up to its approval pause = 4 calls (plan, command, assess, propose).
+    return ScriptedReasoner(
+        plans=[[hyp("postgres is down")]] * incidents,
+        commands=[EVIDENCE_ARGV] * incidents,
+        assessments=[[hyp("postgres is down", "confirmed")]] * incidents,
+        proposals=[FixProposal("restart_service", {"service": "db"}, "db container exited")]
+        * incidents,
+        tokens_per_call=tokens_per_call,
+    )
+
+
+def test_new_incidents_get_429_once_todays_tokens_reach_the_cap(caplog):
+    s = Service(reasoner=_reasoner_for(3, 1_000), max_tokens_per_day=8_000)
+    first, second = s.start(), s.start()  # 4,000 tokens each, to their approval pauses
+    assert (first.status_code, second.status_code) == (202, 202)
+
+    refused = s.start()
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == "daily_token_cap_reached"
+    assert "daily token cap reached" in caplog.text
+    assert len(s.poster.sent) == 2  # the refused alert never reached the agent
+
+    # A new UTC day starts the count again.
+    s.clock.now += timedelta(days=1)
+    assert s.start().status_code == 202
+
+
+def test_tokens_spent_after_the_intake_count_too():
+    # Tokens are read from the checkpoints, so what an incident spends later (after an
+    # approval, in a replan) counts toward the day, not just what it spent before pausing.
+    s = Service(reasoner=_reasoner_for(2, 1_000), max_tokens_per_day=4_001)
+    incident_id = s.start().json()["incident_id"]
+    assert s.status(incident_id).json()["budget"]["tokens"] == 4_000
+    assert s.start().status_code == 202  # 4,000 < 4,001
+    assert s.start().status_code == 429  # 8,000 >= 4,001
+
+
+def test_no_cap_by_default():
+    s = Service(reasoner=_reasoner_for(3, 100_000))
+    assert [s.start().status_code for _ in range(3)] == [202, 202, 202]
+
+
+# Approvals nobody decides in time (INTERFACES §4.2)
+# ---------------------------------------------------------------------------------------------
+
+
+def _service(s: Service):
+    return s.client.app.state.service
+
+
+def test_sweep_escalates_an_approval_nobody_clicked():
+    s = Service(approval_ttl_s=900)
+    incident_id = s.start().json()["incident_id"]
+    service = _service(s)
+    assert incident_id in service.awaiting_approval
+
+    assert asyncio.run(service.sweep_expired_approvals()) == 0  # within the TTL
+    assert incident_id in service.awaiting_approval
+
+    s.clock.now += timedelta(seconds=901)
+    assert asyncio.run(service.sweep_expired_approvals()) == 1
+    assert incident_id not in service.awaiting_approval
+    status = s.status(incident_id).json()
+    assert (status["outcome"], status["waiting_for_approval"]) == ("escalated", False)
+    assert s.executor.remediations == []
+
+
+def test_status_poll_escalates_an_expired_approval_even_without_a_sweep():
+    # After a restart the sweep's list is empty; the poll still catches it.
+    s = Service(approval_ttl_s=900)
+    incident_id = s.start().json()["incident_id"]
+    _service(s).awaiting_approval.clear()  # as after a restart
+    s.clock.now += timedelta(seconds=901)
+    assert s.status(incident_id).json()["outcome"] == "escalated"
+    assert s.executor.remediations == []
+
+
+def test_status_poll_puts_a_still_waiting_incident_back_on_the_sweep_list():
+    s = Service(approval_ttl_s=900)
+    incident_id = s.start().json()["incident_id"]
+    service = _service(s)
+    service.awaiting_approval.clear()  # as after a restart
+    assert s.status(incident_id).json()["waiting_for_approval"] is True
+    assert incident_id in service.awaiting_approval
+
+
+def test_sweep_drops_incidents_that_were_decided():
+    s = Service(approval_ttl_s=900)
+    incident_id = s.start().json()["incident_id"]
+    s.click(APPROVE_ACTION, s.poster.approve_value())
+    s.clock.now += timedelta(seconds=901)
+    assert asyncio.run(_service(s).sweep_expired_approvals()) == 0
+    assert incident_id not in _service(s).awaiting_approval
+    assert s.status(incident_id).json()["outcome"] == "resolved"
+
+
+@pytest.mark.parametrize("interval, runs", [(0, False), (60, True)])
+def test_the_sweep_runs_for_the_app_lifetime_only_when_enabled(monkeypatch, interval, runs):
+    s = Service(approval_sweep_interval_s=interval)
+    started: list[float] = []
+
+    async def fake_loop(interval_s: float) -> None:
+        started.append(interval_s)
+        await asyncio.Event().wait()  # until cancelled at shutdown
+
+    monkeypatch.setattr(_service(s), "run_expiry_sweeps", fake_loop)
+    with s.client:  # runs the app's lifespan: startup, then shutdown on exit
+        pass
+    assert started == ([interval] if runs else [])

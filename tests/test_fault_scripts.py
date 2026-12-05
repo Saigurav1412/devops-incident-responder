@@ -128,3 +128,13 @@ def test_drive_prints_the_failed_script_and_its_output(tmp_path: Path, capsys) -
     assert "reset or inject failed" in text
     assert "inject" in text and "exit 1" in text
     assert "Error: No such container: db" in text
+
+
+def test_a_passing_script_clears_an_earlier_failure(tmp_path: Path) -> None:
+    # Sai's #94 review: a failing oracle from an earlier fault must not linger.
+    ops = ScriptFaultOps()
+    fault = _fault_with_scripts(tmp_path, reset="exit 0", oracle="exit 1")
+    assert asyncio.run(ops.healthy(fault)) is False
+    assert ops.last_failure is not None
+    assert asyncio.run(ops.reset(fault)) is True
+    assert ops.last_failure is None

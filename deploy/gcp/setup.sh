@@ -107,6 +107,7 @@ load_config() {
   BUDGET_USD="$(cfg BUDGET_USD 50)"
   BILLING_ACCOUNT="$(cfg BILLING_ACCOUNT)"
   LLM_MODEL="$(cfg LLM_MODEL gpt-5.4-mini)"
+  MAX_TOKENS_PER_DAY="$(cfg MAX_TOKENS_PER_DAY 2000000)"
   REPO_URL="$(cfg REPO_URL https://github.com/Saigurav1412/devops-incident-responder.git)"
   REPO_REF="$(cfg REPO_REF main)"
   VM_MACHINE_TYPE="$(cfg VM_MACHINE_TYPE e2-standard-2)"
@@ -119,6 +120,7 @@ load_config() {
   printf '%s' "$ZONE" | grep -Eq "^$REGION-[a-z]$" || die "ZONE '$ZONE' isn't a zone in $REGION"
   printf '%s' "$REPO_REF" | grep -Eq '^[A-Za-z0-9._/-]+$' || die "REPO_REF '$REPO_REF' has odd characters"
   printf '%s' "$BUDGET_USD" | grep -Eq '^[0-9]+$' || die "BUDGET_USD must be a whole number"
+  printf '%s' "$MAX_TOKENS_PER_DAY" | grep -Eq '^[0-9]+$' || die "MAX_TOKENS_PER_DAY must be a whole number (0 = no cap)"
   # LLM_MODEL goes into a YAML env file, REPO_URL into --metadata (which splits on commas),
   # VM_MACHINE_TYPE onto a command line: no quotes, commas, spaces or `$` in any of them.
   printf '%s' "$LLM_MODEL" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:/-]*$' || die "LLM_MODEL '$LLM_MODEL' has odd characters"
@@ -413,6 +415,7 @@ EXECUTOR_AUDIENCE: "http://$ip:$EXECUTOR_PORT"
 SLACK_CHANNEL_ID: "$SLACK_CHANNEL_ID"
 APPROVER_ALLOWLIST: "$APPROVER_ALLOWLIST"
 LLM_TIMEOUT_S: "120"
+MAX_TOKENS_PER_DAY: "$MAX_TOKENS_PER_DAY"
 EOF
   secrets="OPENAI_API_KEY=$SECRET_OPENAI:latest,SLACK_BOT_TOKEN=$SECRET_SLACK_BOT:latest"
   secrets="$secrets,SLACK_SIGNING_SECRET=$SECRET_SLACK_SIGNING:latest"
@@ -421,8 +424,9 @@ EOF
   # One always-on instance, CPU always allocated:
   #   * the graph runs in a background task after Slack's 3-second ack (DECISIONS open row
   #     "How the diagnoser finishes work after Slack's 3-second ack"): needs --no-cpu-throttling;
-  #   * memory and checkpoints are in-process until Firestore (wiring.py): exactly one instance,
-  #     never scaled to zero, or a paused incident is lost.
+  #   * memory and checkpoints are in Firestore (#51), so a paused incident survives a restart,
+  #     but approval clicks are serialised by an in-process lock and the expiry sweep runs in the
+  #     process: exactly one instance, kept up while the deployment is resumed.
   run "${G[@]}" run deploy "$SERVICE" --region="$REGION" --image="$image" \
     --service-account="$DIAGNOSER_SA" --allow-unauthenticated --ingress=all \
     --min-instances=1 --max-instances=1 --no-cpu-throttling --cpu=1 --memory=1Gi --timeout=3600 \

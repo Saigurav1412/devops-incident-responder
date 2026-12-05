@@ -106,12 +106,19 @@ class Budget(_Strict):
     started_at: AwareDatetime
 
 
+# §4.2 The `approver` of an "expired" decision: no human decided, the approval timed out.
+# Not a Slack user id (those never contain ':'), so it can't collide with one on the allowlist.
+APPROVAL_EXPIRED_BY = "system:approval-expiry"
+
+
 class ApprovalDecision(_Strict):
-    """§4.2 The value passed to LangGraph's Command(resume=...) after a Slack click."""
+    """§4.2 The value passed to LangGraph's Command(resume=...): a Slack click, or "expired" when
+    nobody clicked within APPROVAL_TTL_S (approver APPROVAL_EXPIRED_BY, never a token). An
+    expiry can only stop a fix, never run one, so it needs no allowlist check."""
 
     action_id: Identifier
-    decision: Literal["approve", "reject"]
-    approver: Identifier  # Slack user id; must be in APPROVER_ALLOWLIST (checked by approval/)
+    decision: Literal["approve", "reject", "expired"]
+    approver: Identifier  # Slack user id on APPROVER_ALLOWLIST, or APPROVAL_EXPIRED_BY
     decided_at: AwareDatetime
     token: str | None = None  # §4.3, present only when approved
 
