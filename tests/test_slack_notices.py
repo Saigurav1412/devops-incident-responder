@@ -447,6 +447,20 @@ def test_token_cap_notice_is_once_per_day_even_across_calls():
     assert len(poster.sent) == 2
 
 
+def test_token_cap_notice_is_retried_when_slack_was_down():
+    # Om's #112 review: a failed post must not use up the day's one notice.
+    clock = FakeClock()
+    poster = RecordingPoster(fail=True)
+    notifier = SlackNotifier(
+        poster, make_settings(slack_channel_id=CHANNEL), lambda: clock().date()
+    )
+    assert asyncio.run(notifier.token_cap_reached(10, 10)) is False  # Slack down
+    poster.fail = False
+    assert asyncio.run(notifier.token_cap_reached(11, 10)) is True  # tried again, and sent
+    assert asyncio.run(notifier.token_cap_reached(12, 10)) is False  # then once per day
+    assert len(poster.sent) == 1
+
+
 def test_one_fix_reasoner_still_needs_approval():
     # Guard for the helpers above: the default reasoner pauses for approval, posting one message.
     s = svc(reasoner=one_fix_reasoner())
