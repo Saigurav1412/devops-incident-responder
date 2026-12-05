@@ -349,6 +349,7 @@ def test_the_slack_manifest_points_at_the_diagnosers_interaction_route(tmp_path)
         (["check"], {**CONFIG, "PROJECT_ID": ""}, None, "PROJECT_ID is empty"),
         (["check"], {**CONFIG, "PROJECT_ID": "Bad_Project"}, None, "isn't a project ID"),
         (["check"], {**CONFIG, "REPO_REF": "main;rm"}, None, "odd characters"),
+        (["check"], {**CONFIG, "MAX_TOKENS_PER_DAY": "2e6"}, None, "MAX_TOKENS_PER_DAY must be"),
         (["check"], {**CONFIG, "LLM_MODEL": 'gpt-5"mini'}, None, "LLM_MODEL"),
         (["check"], {**CONFIG, "LLM_MODEL": "gpt-5,ir-x=y"}, None, "LLM_MODEL"),
         (
@@ -374,6 +375,7 @@ def test_the_slack_manifest_points_at_the_diagnosers_interaction_route(tmp_path)
         "no-project",
         "bad-project",
         "bad-ref",
+        "bad-token-cap",
         "model-yaml",
         "model-comma",
         "repo-url-comma",

@@ -275,6 +275,53 @@ def test_crash_inside_the_graph_is_logged_not_raised(caplog):
 
 
 # ---------------------------------------------------------------------------------------------
+# Daily token cap (DECISIONS 2026-12-04)
+# ---------------------------------------------------------------------------------------------
+
+
+def _reasoner_for(incidents: int, tokens_per_call: int) -> ScriptedReasoner:
+    # One incident up to its approval pause = 4 calls (plan, command, assess, propose).
+    return ScriptedReasoner(
+        plans=[[hyp("postgres is down")]] * incidents,
+        commands=[EVIDENCE_ARGV] * incidents,
+        assessments=[[hyp("postgres is down", "confirmed")]] * incidents,
+        proposals=[FixProposal("restart_service", {"service": "db"}, "db container exited")]
+        * incidents,
+        tokens_per_call=tokens_per_call,
+    )
+
+
+def test_new_incidents_get_429_once_todays_tokens_reach_the_cap(caplog):
+    s = Service(reasoner=_reasoner_for(3, 1_000), max_tokens_per_day=8_000)
+    first, second = s.start(), s.start()  # 4,000 tokens each, to their approval pauses
+    assert (first.status_code, second.status_code) == (202, 202)
+
+    refused = s.start()
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == "daily_token_cap_reached"
+    assert "daily token cap reached" in caplog.text
+    assert len(s.poster.sent) == 2  # the refused alert never reached the agent
+
+    # A new UTC day starts the count again.
+    s.clock.now += timedelta(days=1)
+    assert s.start().status_code == 202
+
+
+def test_tokens_spent_after_the_intake_count_too():
+    # Tokens are read from the checkpoints, so what an incident spends later (after an
+    # approval, in a replan) counts toward the day, not just what it spent before pausing.
+    s = Service(reasoner=_reasoner_for(2, 1_000), max_tokens_per_day=4_001)
+    incident_id = s.start().json()["incident_id"]
+    assert s.status(incident_id).json()["budget"]["tokens"] == 4_000
+    assert s.start().status_code == 202  # 4,000 < 4,001
+    assert s.start().status_code == 429  # 8,000 >= 4,001
+
+
+def test_no_cap_by_default():
+    s = Service(reasoner=_reasoner_for(3, 100_000))
+    assert [s.start().status_code for _ in range(3)] == [202, 202, 202]
+
+
 # Approvals nobody decides in time (INTERFACES §4.2)
 # ---------------------------------------------------------------------------------------------
 
