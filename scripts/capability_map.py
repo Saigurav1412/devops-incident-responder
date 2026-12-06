@@ -243,17 +243,31 @@ def resolve(entries=ENTRIES, repo: Path = REPO) -> list[tuple[str, str, str, int
     return out
 
 
+# The columns of the Capability-to-Code Map template on Brightspace (assignment PDF §6), so both
+# README tables read the same way for a TA grading against it.
+HEADER = (
+    "| Category | Claimed Feature / Guardrail / Eval | Source File(s) & Line Numbers "
+    "| Key Class / Function | Notes / Scope |"
+)
+
+
+def category(capability: str, order: list[str]) -> str:
+    """The template's Category: "Advanced Feature N" in the order features first appear."""
+    if capability == "Evaluation":
+        return "Evaluation Harness"
+    return f"Advanced Feature {order.index(capability) + 1}"
+
+
 def table(entries=ENTRIES, repo: Path = REPO) -> str:
-    rows = ["| Capability | Code | What it does |", "|---|---|---|"]
+    rows = [HEADER, "|---|---|---|---|---|"]
+    order = list(dict.fromkeys(c for c, _, _ in entries if c != "Evaluation"))
     for (capability, path, symbol, line), (_, _, what) in zip(
         resolve(entries, repo), entries, strict=True
     ):
-        where = (
-            f"[`{path}:{line}`]({path}#L{line}) `{symbol}`"
-            if line
-            else f"`{path}` `{symbol}` (NOT FOUND)"
+        where = f"[`{path}:{line}`]({path}#L{line})" if line else f"`{path}` (NOT FOUND)"
+        rows.append(
+            f"| {category(capability, order)} | {capability} | {where} | `{symbol}` | {what} |"
         )
-        rows.append(f"| {capability} | {where} | {what} |")
     return "\n".join(rows)
 
 

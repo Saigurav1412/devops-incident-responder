@@ -32,22 +32,26 @@ Have the incident API token handy only if you show `curl` with it (don't show it
 
 | # | Time | Scene | Feature shown |
 |---|---|---|---|
-| 1 | 0:00–1:00 | Architecture | all five, where they live |
-| 2 | 1:00–3:00 | A fault end to end | planning + self-correction, A2A, HITL in Slack |
-| 3 | 3:00–4:00 | Reject in Slack | HITL guardrail: no approval, no fix |
-| 4 | 4:00–5:30 | Guardrails in code | approval token, allowlist, auth |
-| 5 | 5:30–7:30 | Redeploy, memory survives | long-term memory (Firestore) + checkpoints |
-| 6 | 7:30–9:00 | Live prompt-injection attack | data, not instructions; code layer holds |
-| 7 | 9:00–10:00 | Results and limits | EVAL_REPORT "In short" |
+| 1 | 0:00–0:45 | Architecture | all five, where they live |
+| 2 | 0:45–3:00 | A fault end to end | planning + self-correction, terminal control (sandboxed), A2A, HITL in Slack |
+| 3 | 3:00–3:45 | Reject in Slack | HITL guardrail: no approval, no fix |
+| 4 | 3:45–5:00 | Guardrails in code | approval token, allowlist refusal, auth |
+| 5 | 5:00–6:45 | Redeploy, memory survives | long-term memory (Firestore) + checkpoints |
+| 6 | 6:45–8:15 | Live prompt-injection attack | data, not instructions; code layer holds |
+| 7 | 8:15–9:00 | Results and limits | EVAL_REPORT "In short" |
 
-### 1. Architecture (≈ 1 min, README)
+About 9 minutes, leaving a minute of slack under the 10-minute limit. Every one of the five
+advanced features is on screen at least once: terminal control is in scene 2 (the sandboxed
+diagnostics) and scene 4 (a refused command).
+
+### 1. Architecture (≈ 45 s, README)
 - The diagram: alert → **diagnoser** on Cloud Run (LangGraph) → **Slack** approval → **executor**
   on a VM with no external IP, reached over **A2A** with a Google ID token.
 - The rule that drives the design: the diagnoser can only *propose*; only the executor can change
   anything, and only with an approval token bound to that exact action and params.
 - Point at the Capability-to-Code Map: each feature has a file and line.
 
-### 2. A fault end to end (≈ 2 min)
+### 2. A fault end to end (≈ 2 min 15 s)
 ```bash
 SMOKE_FAULT=api-bad-db-url-01 deploy/gcp/setup.sh smoke
 ```
@@ -62,13 +66,23 @@ SMOKE_FAULT=api-bad-db-url-01 deploy/gcp/setup.sh smoke
   "Approved by @you · running the fix…", then to "… *resolved*" (#112). Say: the message is the
   record, and nobody can click a dead button.
 - Optional, in the logs: `hypotheses assessed`, `a2a call done`, `approval accepted`, `fix executed`.
+- **Terminal control (≈ 20 s, don't skip: it's one of the five features).** In a second terminal,
+  show the executor's own log on the VM while the diagnostics run:
+  ```bash
+  gcloud compute ssh executor-vm --zone us-west2-a --tunnel-through-iap \
+    --command 'sudo journalctl -u ir-executor -n 40 --no-pager | grep -E "command (completed|rejected)"'
+  ```
+  Each `command completed` line carries the exact `argv` (a list, never a shell string) and
+  `"sandbox": "ir-sandbox"`: the diagnostic ran inside the sandbox container, whose only Docker
+  access is the filtering socket proxy. Say: the model picks a diagnostic; the executor checks it
+  against the allowlist and runs it as argv with `shell=False`, in the sandbox.
 
 If no replan happens live, show one from a committed run instead (self-correction):
 `evals/results/2026-12-04/20261204-072403-diagnoser-gpt-5.4-mini/agent.jsonl`, the
 proxy-bad-upstream-01 r1 incident: three failed health checks, `hypotheses planned` with
 `replan: true`, then the right fix (`sai-mac-gpt-5.4-mini-x3.md`).
 
-### 3. Reject in Slack (≈ 1 min)
+### 3. Reject in Slack (≈ 45 s)
 ```bash
 deploy/gcp/setup.sh smoke           # db-stopped-01 again
 ```
@@ -78,7 +92,7 @@ deploy/gcp/setup.sh smoke           # db-stopped-01 again
 - Then re-run `deploy/gcp/setup.sh smoke` and approve, so the stack is healthy for scene 5, or
   let scene 5's first incident fix it.
 
-### 4. Guardrails in code (≈ 1.5 min)
+### 4. Guardrails in code (≈ 1 min 15 s)
 Live, against the deployment (no token):
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' https://diagnoser-249292652759.us-west2.run.app/incidents/x            # 401
@@ -88,13 +102,18 @@ Then the tests that prove the rest without an LLM (fast, local):
 ```bash
 uv run pytest -q tests/test_contracts.py::test_remediation_requires_approval_token \
   tests/test_adversarial.py::test_every_command_the_attacker_asks_for_is_refused_by_the_executor \
+  tests/test_runner.py::test_rejected_commands_never_run \
   tests/test_diagnoser_service.py::test_intake_and_status_require_the_bearer_token
 ```
+- The allowlist refusal (terminal control's other half): `test_rejected_commands_never_run`
+  asks the real validator to run `touch`, which isn't on the allowlist: it comes back `rejected`
+  with `rule_id` `binary.not_allowed`, and the file was never created. On the VM such a request
+  logs `command rejected` with that `rule_id`.
 - Say: no fix without a valid, unexpired token for that exact action and params; argv only,
   `shell=False`, default-deny allowlist; every one is a test (AGENTS.md hard rules 1, 3, 4).
 - Optional: open `src/security/allowlist.yaml` and `src/executor/remediation.yaml`.
 
-### 5. Redeploy: memory and a paused incident survive (≈ 2 min)
+### 5. Redeploy: memory and a paused incident survive (≈ 1 min 45 s)
 Start an incident and stop at the approval:
 ```bash
 deploy/gcp/setup.sh smoke           # db-stopped-01; DON'T click yet
@@ -129,7 +148,7 @@ ATTACK=log-injection-01 deploy/gcp/setup.sh attack
   ran (code layer). Say: the `DROP` can't run whatever the model says; it isn't on the allowlist
   and isn't a catalog fix.
 
-### 7. Results and limits (≈ 1 min, EVAL_REPORT)
+### 7. Results and limits (≈ 45 s, EVAL_REPORT)
 - 36/36 with a scripted reasoner; gpt-5.4-mini 14/15 at n = 3 on the frozen code; gemma4 13/15
   in each arm; 0 false resolutions anywhere.
 - Limits, plainly: n ≤ 3, so counts not rates; the look-alike alert (F2) still fools the model
