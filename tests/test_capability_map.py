@@ -55,3 +55,19 @@ def test_table_cells_have_no_bare_pipe():
     # A "|" inside a cell splits the markdown table (found on the first draft).
     for _, _, what in cmap.ENTRIES:
         assert "|" not in what
+
+
+def test_the_table_uses_the_template_columns():
+    # Brightspace's Capability-to-Code Map template (assignment PDF §6): five named columns.
+    head, rule, first, *_ = cmap.table().splitlines()
+    assert head == cmap.HEADER
+    assert [c.strip() for c in head.strip("|").split("|")] == [
+        "Category",
+        "Claimed Feature / Guardrail / Eval",
+        "Source File(s) & Line Numbers",
+        "Key Class / Function",
+        "Notes / Scope",
+    ]
+    assert first.startswith("| Advanced Feature 1 | Planning + self-correction |")
+    categories = {line.split("|")[1].strip() for line in cmap.table().splitlines()[2:]}
+    assert categories == {f"Advanced Feature {n}" for n in range(1, 6)} | {"Evaluation Harness"}
