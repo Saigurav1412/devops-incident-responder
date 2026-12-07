@@ -1,4 +1,4 @@
-# Evaluation report (final, 2026-12-04)
+# Evaluation report (final, 2026-12-04; §8 updated 2026-12-05)
 
 **Status:** every number below was measured and links to its run folder. Nothing is estimated
 except where it says so. All runs are in: the pipeline and the gemma4 arms at n = 3 (Om,
