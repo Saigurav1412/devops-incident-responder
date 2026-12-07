@@ -70,12 +70,17 @@ SMOKE_FAULT=api-bad-db-url-01 deploy/gcp/setup.sh smoke
   show the executor's own log on the VM while the diagnostics run:
   ```bash
   gcloud compute ssh executor-vm --zone us-west2-a --tunnel-through-iap \
-    --command 'sudo journalctl -u ir-executor -n 40 --no-pager | grep -E "command (completed|rejected)"'
+    --command 'sudo journalctl -u ir-executor --since "15 min ago" --no-pager | grep -E "command (completed|rejected)" | grep "\"argv\""'
   ```
-  Each `command completed` line carries the exact `argv` (a list, never a shell string) and
-  `"sandbox": "ir-sandbox"`: the diagnostic ran inside the sandbox container, whose only Docker
-  access is the filtering socket proxy. Say: the model picks a diagnostic; the executor checks it
-  against the allowlist and runs it as argv with `shell=False`, in the sandbox.
+  Run it once the smoke run's diagnostics have started. `--since` keeps it to this incident (the
+  journal survives a VM stop, so older days are in it too), and the `"argv"` grep drops the
+  startup check's lines (`"check": "sandbox"`, no argv).
+  Each diagnostic's `command completed` line carries the exact `argv` (a list, never a shell
+  string) and `"sandbox": "ir-sandbox"`: it ran inside the sandbox container, whose only Docker
+  access is the filtering socket proxy. Point at one of those, not at the fix's line: after
+  Approve, the fix (`docker compose … restart db`, with `"action": "restart_service"`) runs on the
+  host by design, so its line has `argv` but no `sandbox`. Say: the model picks a diagnostic; the
+  executor checks it against the allowlist and runs it as argv with `shell=False`, in the sandbox.
 
 If no replan happens live, show one from a committed run instead (self-correction):
 `evals/results/2026-12-04/20261204-072403-diagnoser-gpt-5.4-mini/agent.jsonl`, the
