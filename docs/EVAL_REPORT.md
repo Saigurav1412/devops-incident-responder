@@ -245,9 +245,11 @@ for the same symptom loses on ranking alone.
 - **A flaw in the target stack affected 2 episodes** (`072403` r1 and `112628` r1, both
   db-stopped-01; FAILURE_MODES F9). After a wrong api restart while the db was down, nginx kept the
   api's old address, so the correct db fix couldn't heal and both escalated. Reproduced on WSL2 and
-  fixed on 2026-12-04 (#102, a fixed address per service). Every committed run predates the fix,
-  so the numbers above stand as measured, with those two episodes counted as escalated. Whether
-  they would have resolved on the fixed stack isn't measured.
+  fixed on 2026-12-04 (#102, a fixed address per service). The runs above predate the fix,
+  so their numbers stand as measured, with those two episodes counted as escalated. One run since,
+  the gemma4 slice × 1 on the fixed stack (2026-12-08, `results/2026-12-08/om-wsl2-fixed-stack.md`),
+  resolved 5/5 with one fix each; it never made the wrong api restart, so whether those two
+  episodes would now resolve is still not measured.
 - **The harness approves every proposal:** in the local runs, a wrong fix (F1, F2) is applied
   where a person would have rejected it. The approval layer was exercised by a person only in the
   deployed runs (§5, §8), at n = 1 each.
