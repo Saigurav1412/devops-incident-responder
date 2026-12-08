@@ -117,7 +117,7 @@ None of the code in my folders (`src/executor/`, `src/security/`, `target/`, `ev
 `deploy/vm/`, `deploy/sandbox/`, my parts of `deploy/gcp/setup.sh`, `scripts/capability_map.py`)
 was adapted from an outside source, so none of it carries a `# Adapted from` comment. The four
 such comments in the repo are in Sai's code. I checked these sources while building; nothing was
-copied from them. **[OM: add the URLs, and any lecture material you used]**
+copied from them.
 
 | Source | Used for | File |
 |---|---|---|
