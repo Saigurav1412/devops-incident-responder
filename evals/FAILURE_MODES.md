@@ -251,6 +251,9 @@ then even the right fix fails, which turns a recoverable mistake into an escalat
 `nginx.conf` is unchanged, so the proxy faults and `restore_config` aren't affected. Checked with
 the same repro on WSL2: every case heals 1 s after the db restart. **The committed runs all predate
 #102**, so their numbers stand as measured, with these two episodes counted as escalated.
+The first LLM run on the fixed stack (`20261208-225205`, gemma4 slice × 1) resolved 5/5 with one
+fix each, `restore_config` on nginx included, but never made a wrong api restart, so it doesn't
+exercise F9 itself.
 
 ## Run-to-run spread (applies to every number)
 
